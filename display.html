@@ -102,13 +102,15 @@ const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&a
 const ICON = {
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   out: '<svg viewBox="0 0 24 24"><path d="M14 5l7 7-7 7M21 12H4"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></svg>',
   dup: '<svg viewBox="0 0 24 24"><path d="M12 7v5l3 3"/><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18" style="stroke-dasharray:60;stroke-dashoffset:0"/></svg>'
 };
 const THEME = {
   ok:   ['#3fbf5c', 'rgba(63,191,92,.28)'],
   late: ['#f0a020', 'rgba(240,160,32,.30)'],
   out:  ['#3a8ee0', 'rgba(58,142,224,.30)'],
-  dup:  ['#7d8a78', 'rgba(160,170,150,.22)']
+  dup:  ['#7d8a78', 'rgba(160,170,150,.22)'],
+  bad:  ['#e0483b', 'rgba(224,72,59,.32)']
 };
 let info = {}, hideT;
 
@@ -148,6 +150,22 @@ function showScan(m) {
   clearTimeout(hideT); hideT = setTimeout(showIdle, SHOW_MS);
 }
 
+function showUnknown(m) {
+  setTheme('bad');
+  $('photo').innerHTML = m.photo ? `<img src="${esc(m.photo)}" alt="">` : '?';
+  $('circle').innerHTML = ICON.x;
+  $('pill').textContent = 'NOT RECOGNIZED';
+  $('sub').textContent = 'Not enrolled · ' + (m.time || '');
+  const ne = $('name'); ne.style.fontSize = ''; ne.textContent = 'Please see the guard';
+  $('lrn').textContent = 'Lumapit po sa guard para sa pag-verify.';
+  $('chips').innerHTML = '';
+  const card = $('card');
+  $('idle').classList.add('hidden');
+  card.classList.remove('hidden', 'in'); void card.offsetWidth; card.classList.add('in');
+  const bar = $('bar'); bar.style.animation = 'none'; void bar.offsetWidth; bar.style.animation = `bar ${SHOW_MS}ms linear forwards`;
+  clearTimeout(hideT); hideT = setTimeout(showIdle, SHOW_MS);
+}
+
 // messages from the Gate Scanner tab (same browser)
 const ch = 'BroadcastChannel' in window ? new BroadcastChannel('sg-display') : null;
 if (ch) {
@@ -155,6 +173,7 @@ if (ch) {
     const m = e.data || {};
     if (m.type === 'info') { info = m; if (m.schoolName) $('school').textContent = m.schoolName; renderIdle(); }
     if (m.type === 'scan') showScan(m);
+    if (m.type === 'unknown') showUnknown(m);
   };
   ch.postMessage({ type: 'hello' });
 }
@@ -176,11 +195,11 @@ document.addEventListener('fullscreenchange', () => $('hint').style.display = do
 if (location.search.includes('demo')) {
   const demo = [
     { action: 'IN', status: 'On Time', message: 'ON TIME', time: '6:52 AM', student: { lrn: '136512140001', displayName: 'Maria Santos', grade: 'Grade 11', track: 'Academic', cluster: 'STEM', section: 'Rizal' } },
-    { action: 'IN', status: 'Late', message: 'LATE by 12 min', time: '7:12 AM', student: { lrn: '136512140002', displayName: 'Maria Concepcion Villanueva-Dela Cruz', grade: 'Grade 12', track: 'TechPro', cluster: 'ICT', section: 'Bonifacio' } }
+    { action: 'IN', status: 'Late', message: 'LATE by 12 min', time: '7:12 AM', student: { lrn: '136512140002', displayName: 'Maria Concepcion Villanueva-Dela Cruz', grade: 'Grade 12', track: 'Technical-Professional', cluster: 'ICT', section: 'Bonifacio' } }
   ];
   info = { schedule: { classDay: true, timeIn: '07:00', timeOut: '17:00' }, officers: [{ name: 'Gina Reyes' }] }; renderIdle();
   const n = Number((location.search.match(/demo=(\d)/) || [])[1] || 0);
-  if (n) showScan(demo[n - 1]);
+  if (n === 3) showUnknown({ time: '7:20 AM' }); else if (n) showScan(demo[n - 1]);
 }
 </script>
 </body>

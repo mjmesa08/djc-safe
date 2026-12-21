@@ -36,6 +36,7 @@ const IP = {
   video: '<path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/>',
   print: '<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  alert: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 9-5.2M17 14v4M17 21h.01"/>',
   cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M9 16l2 2 4-4"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   flip: '<path d="M12 3v18M8 7 3 12l5 5M16 7l5 5-5 5"/>'
@@ -78,7 +79,7 @@ function longDate(ymd) {
 }
 function badge(st) {
   const map = { 'On Time': 'b-ok', 'Late': 'b-late', 'Absent': 'b-bad', 'Early Out': 'b-late', 'Out': 'b-info',
-    'No Time In': 'b-bad', 'No Class': 'b-mute', 'Approved': 'b-ok', 'Pending': 'b-late', 'Declined': 'b-bad', 'Disabled': 'b-mute' };
+    'No Time In': 'b-bad', 'No Class': 'b-mute', 'Unrecognized': 'b-bad', 'Visitor': 'b-info', 'Resolved': 'b-ok', 'Student – not enrolled': 'b-late', 'Staff': 'b-info', 'Approved': 'b-ok', 'Pending': 'b-late', 'Declined': 'b-bad', 'Disabled': 'b-mute' };
   return st ? '<span class="badge ' + (map[st] || 'b-mute') + '">' + esc(st) + '</span>' : '';
 }
 const initials = n => (n || '?').split(/[ ,.@]+/).filter(Boolean).slice(0, 2).map(x => x[0].toUpperCase()).join('');
@@ -175,10 +176,11 @@ function sessionExpired() { store.del('sg_sess'); S.sess = null; stopGate(); $('
 const NAV = [
   { sec: 'MAIN' },
   { id: 'gate', label: 'Gate Scanner', icon: 'scan', roles: ['Owner', 'Admin', 'Guard', 'Officer'], dot: true },
-  { id: 'reports', label: 'Reports', icon: 'chart', roles: ['Owner', 'Admin', 'Viewer'],
+  { id: 'unknown', label: 'Unrecognized', icon: 'alert', roles: ['Owner', 'Admin'], badge: 'unk' },
+  { id: 'reports', label: 'Reports', icon: 'chart', roles: ['Owner', 'Admin', 'Viewer', 'Adviser'],
     sub: [['day', 'Daily', '#c4f04d'], ['week', 'Weekly', '#6cb6ff'], ['month', 'Monthly', '#ffb547'], ['custom', 'Custom range', '#d38cff']] },
-  { sec: 'MANAGE', roles: ['Owner', 'Admin'] },
-  { id: 'students', label: 'Students & Faces', icon: 'grad', roles: ['Owner', 'Admin'] },
+  { sec: 'MANAGE', roles: ['Owner', 'Admin', 'Adviser'] },
+  { id: 'students', label: 'Students & Faces', icon: 'grad', roles: ['Owner', 'Admin', 'Adviser'] },
   { id: 'officers', label: 'Officer of the Day', icon: 'cal', roles: ['Owner'] },
   { id: 'users', label: 'Users', icon: 'users', roles: ['Owner'], badge: 'pending' },
   { id: 'settings', label: 'Settings', icon: 'sliders', roles: ['Owner'] }
@@ -203,7 +205,7 @@ function renderSide() {
   NAV.forEach(n => {
     if (n.sec) { if (!n.roles || n.roles.includes(role)) html += `<div class="sb-label">${n.sec}</div>`; return; }
     if (!n.roles.includes(role)) return;
-    const extra = n.badge === 'pending' && S.pending ? `<span class="bdg hot">${S.pending}</span>` : n.dot ? '<span class="dot"></span>' : n.sub ? ic('chevD', 'chev') : '';
+    const extra = n.badge === 'pending' && S.pending ? `<span class="bdg hot">${S.pending}</span>` : n.badge === 'unk' && S.unkToday ? `<span class="bdg hot">${S.unkToday}</span>` : n.dot ? '<span class="dot"></span>' : n.sub ? ic('chevD', 'chev') : '';
     html += `<div class="sb-item ${S.view === n.id ? 'on' : ''} ${n.sub && S.subOpen ? 'open' : ''}" data-v="${n.id}" data-tip="${esc(n.label)}" data-label="${esc(n.label.toLowerCase())}">${ic(n.icon)}<span>${esc(n.label)}</span>${extra}</div>`;
     if (n.sub) html += `<div class="sb-sub ${S.subOpen ? 'open' : ''}">${n.sub.map(([k, l, c]) => `<div class="sb-item" style="--c:${c}" data-v="reports" data-preset="${k}" data-label="${esc(l.toLowerCase())} report"><span>${l}</span></div>`).join('')}</div>`;
   });
@@ -257,7 +259,7 @@ function go(v) {
   S.view = v;
   $('#main').onclick = null;
   renderSide();
-  ({ gate: viewGate, students: viewStudents, reports: viewReports, users: viewUsers, settings: viewSettings, officers: viewOfficers })[v]();
+  ({ gate: viewGate, students: viewStudents, reports: viewReports, users: viewUsers, settings: viewSettings, officers: viewOfficers, unknown: viewUnknown })[v]();
 }
 function pageHead(title, sub, right) {
   return `<div class="page-head"><div><h1>${title}</h1><div class="sub">${sub || ''}</div></div><div class="sp"></div>${right || ''}</div>`;
@@ -308,15 +310,37 @@ function decEmb(e, s) {
 let DB = null;
 async function loadDB() {
   const d = await api('getScannerData');
-  DB = { emb: [], lrn: [], students: d.students, cfg: d.config, schedule: d.schedule, today: d.today };
-  d.faces.forEach(f => { DB.emb.push(decEmb(f.e, f.s)); DB.lrn.push(f.l); });
+  const by = {};
+  d.faces.forEach(f => (by[f.l] = by[f.l] || []).push(decEmb(f.e, f.s)));
+  DB = { students: d.students, cfg: d.config, schedule: d.schedule, today: d.today, lrns: Object.keys(by), count: d.faces.length };
+  DB.sets = DB.lrns.map(l => by[l]);
+  DB.lrn = DB.lrns; DB.emb = d.faces; // counts for info line
   return DB;
 }
-function bestMatch(emb) {
-  if (!DB || !DB.emb.length || !emb || !emb.length) return null;
-  const r = human.match.find(emb, DB.emb);
-  if (r.index < 0) return null;
-  return { lrn: DB.lrn[r.index], sim: r.similarity };
+
+/**
+ * Compares a face with every enrolled student. A student's score is the average of
+ * the 2 best-matching enrolled poses, so one lucky sample cannot cause a false match.
+ * Returns { lrn, sim, second, margin } or null.
+ */
+function identify(emb, exclude) {
+  if (!DB || !DB.lrns || !DB.lrns.length || !emb || !emb.length) return null;
+  let best = null, second = null;
+  for (let i = 0; i < DB.lrns.length; i++) {
+    const l = DB.lrns[i]; if (l === exclude) continue;
+    const sims = DB.sets[i].map(x => human.match.similarity(emb, x)).sort((a, b) => b - a);
+    const sc = sims.length >= 2 ? (sims[0] + sims[1]) / 2 : sims[0];
+    const o = { lrn: l, sim: sc };
+    if (!best || sc > best.sim) { second = best; best = o; } else if (!second || sc > second.sim) second = o;
+  }
+  if (!best) return null;
+  best.second = second ? second.sim : 0;
+  best.margin = best.sim - best.second;
+  return best;
+}
+/** A match must pass the threshold AND be clearly better than the next student. */
+function isMatch(m) {
+  return !!m && m.sim >= DB.cfg.matchThreshold && m.margin >= (DB.cfg.matchMargin || 0.06);
 }
 
 /* ============================ CAMERAS ============================ */
@@ -443,7 +467,7 @@ function viewGate() {
   $('#modes').onclick = e => { const m = e.target.dataset.m; if (!m) return; G.mode = m; $$('#modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); };
   $('#gStart').onclick = startGate;
   $('#gStop').onclick = stopGate;
-  $('#gReload').onclick = async () => { try { await loadDB(); gInfo(); toast('Faces reloaded: ' + DB.lrn.length + ' samples'); } catch (e) { fail(e); } };
+  $('#gReload').onclick = async () => { try { await loadDB(); gInfo(); toast('Faces reloaded: ' + DB.lrns.length + ' students'); } catch (e) { fail(e); } };
   $('#gFull').onclick = () => { const el = $('#cam'); (el.requestFullscreen ? el.requestFullscreen() : Promise.reject()).catch(() => toast('Press F11 for fullscreen.')); };
   $('#gDisp').onclick = openDisplay;
   $('#gMirror').onclick = () => { G.mirror = !G.mirror; store.set('sg_mirror', G.mirror); $('#gVideo').classList.toggle('mirror', G.mirror); };
@@ -474,7 +498,7 @@ function gInfo() {
   if (!DB) return;
   const sc = DB.schedule;
   if ($('#gSched')) $('#gSched').textContent = sc.classDay ? 'In ' + t12(sc.timeIn + ':00') + ' · Out ' + t12(sc.timeOut + ':00') : 'No class today';
-  if ($('#gInfo')) $('#gInfo').textContent = Object.keys(DB.students).length + ' students · ' + DB.lrn.length + ' face samples';
+  if ($('#gInfo')) $('#gInfo').textContent = Object.keys(DB.students).length + ' students · ' + DB.lrns.length + ' enrolled faces';
 }
 function showCamError(e) {
   const m = camError(e);
@@ -531,25 +555,58 @@ async function loopGate() {
     const seen = {};
     (res.face || []).forEach(f => handleFace(f, ctx, W, seen));
     Object.keys(G.hits).forEach(k => { if (!seen[k]) delete G.hits[k]; });
+    if (!seen.__unknown) G.unk = 0;
     const now = performance.now(); G.fps = G.fps * .9 + (1000 / (now - last)) * .1; last = now;
     if ($('#gStatus')) $('#gStatus').textContent = 'Scanning · ' + G.fps.toFixed(0) + ' fps';
     await sleep(0);
   }
 }
+
 function handleFace(f, ctx, W, seen) {
   const cfg = DB.cfg, mir = G.mirror;
   if (f.box[2] < W * 0.07) { drawFace(ctx, W, f.box, '#9aa391', ['Lumapit pa (come closer)'], mir); return; }
   if (cfg.antispoof && typeof f.real === 'number' && f.real < cfg.antispoofMin) { drawFace(ctx, W, f.box, '#ff6b5e', ['Not a live face'], mir); return; }
-  const m = bestMatch(f.embedding);
-  if (!m || m.sim < cfg.matchThreshold) { drawFace(ctx, W, f.box, '#ffb547', ['Unknown face', m ? 'match ' + Math.round(m.sim * 100) + '%' : ''], mir); return; }
+  if (!f.embedding || !f.embedding.length) return;
+  const m = identify(f.embedding);
+  if (!isMatch(m)) {
+    seen.__unknown = 1;
+    G.unk = (G.unk || 0) + 1;
+    drawFace(ctx, W, f.box, '#ff6b5e', ['UNRECOGNIZED FACE', 'Not enrolled in the system'], mir);
+    if (cfg.recordUnknown && G.unk >= Math.max(6, cfg.confirmFrames * 2) && f.box[2] >= W * 0.1) submitUnknown(f, m);
+    return;
+  }
   const s = DB.students[m.lrn] || { n: m.lrn, g: '', c: '', s: '' };
   seen[m.lrn] = 1;
   G.hits[m.lrn] = (G.hits[m.lrn] || 0) + 1;
   const sentAt = G.sent[m.lrn];
   const cooling = sentAt && (Date.now() - sentAt < Math.max(1, cfg.cooldownMinutes) * 60000);
-  drawFace(ctx, W, f.box, cooling ? '#6cb6ff' : '#c4f04d', [s.n, 'LRN ' + m.lrn, [s.g, s.t, s.c, s.s].filter(Boolean).join(' / ') + (cooling ? '  ✓ recorded' : '')], mir);
+  drawFace(ctx, W, f.box, cooling ? '#6cb6ff' : '#c4f04d', [s.n, 'LRN ' + m.lrn + ' · ' + Math.round(m.sim * 100) + '%', [s.g, s.t, s.c, s.s].filter(Boolean).join(' / ') + (cooling ? '  ✓ recorded' : '')], mir);
   if (!cooling && G.hits[m.lrn] >= Math.max(1, cfg.confirmFrames)) submitScan(m.lrn, m.sim, s);
 }
+/** Records a face that is not enrolled (visitor or student not yet enrolled). */
+async function submitUnknown(f, m) {
+  G.unk = 0;
+  if (G.unkBusy) return;
+  const now = Date.now(), cd = Math.max(1, DB.cfg.unknownCooldownMinutes || 10) * 60000;
+  G.unkSeen = (G.unkSeen || []).filter(x => now - x.t < cd);
+  // the same unrecognized person standing in front of the camera is recorded only once
+  if (G.unkSeen.some(x => human.match.similarity(f.embedding, x.e) >= DB.cfg.matchThreshold - 0.05)) return;
+  G.unkBusy = true;
+  G.unkSeen.push({ t: now, e: Array.from(f.embedding) });
+  const photo = thumb($('#gVideo'), f.box, 200, G.mirror);
+  beep('err');
+  showResult({ cls: 'unk', meta: 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recording…' }, 'Unknown person', photo);
+  sendDisplay({ type: 'unknown', photo, time: new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }) });
+  try {
+    const r = await api('logUnknown', photo, m ? Math.round(m.sim * 1000) / 1000 : '', m ? m.lrn : '', (CAM.active && CAM.active.label || 'Gate').slice(0, 40));
+    showResult({ cls: 'unk', meta: 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recorded ' + t12(r.time) + ' · see “Unrecognized”' }, 'Unknown person', photo);
+    G.recent.unshift({ name: 'Unrecognized person', sec: '', time: t12(r.time), action: 'LOG', status: 'Unrecognized' });
+    G.recent = G.recent.slice(0, 12); renderRecent();
+  } catch (e) {
+    showResult({ cls: 'unk', meta: 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Not saved: ' + e.message }, 'Unknown person', photo);
+  } finally { G.unkBusy = false; }
+}
+
 async function submitScan(lrn, sim, s) {
   G.sent[lrn] = Date.now();
   showResult({ cls: '', meta: 'LRN ' + esc(lrn) + '<br>' + esc([s.g, s.t, s.c, s.s].filter(Boolean).join(' / ')), st: 'Saving…', tm: '' }, s.n);
@@ -589,83 +646,153 @@ async function viewStudents() {
 }
 function renderStudents() {
   const list = S.students;
-  const grades = [...new Set(list.map(s => s.GradeLevel).filter(Boolean))].sort();
-  const secs = [...new Set(list.map(s => s.Section).filter(Boolean))].sort();
+  const adviser = S.me.role === 'Adviser';
+  // sections grouped by grade
+  const secMap = {};
+  list.forEach(s => {
+    const k = s.Section || '(No section)';
+    const o = secMap[k] || (secMap[k] = { name: k, grade: s.GradeLevel || '', total: 0, enrolled: 0 });
+    o.total++; if (s.Faces > 0) o.enrolled++;
+  });
+  const secs = Object.values(secMap).sort((a, b) => (a.grade + a.name).localeCompare(b.grade + b.name));
+  if (S.stSec == null || (S.stSec !== '' && !secMap[S.stSec])) S.stSec = adviser || secs.length === 1 ? (secs[0] ? secs[0].name : '') : '';
+  const grades = [...new Set(secs.map(s => s.grade))];
   const enrolled = list.filter(s => s.Faces > 0).length;
-  $('#main').innerHTML = pageHead('Students & Faces', 'Add learners and enroll their faces for the gate scanner.', `<button class="btn p" id="stAdd">${ic('plus')} Add student</button>`) + `
+  const prog = (a, b) => `<div class="mini-bar"><div style="width:${b ? Math.round(a / b * 100) : 0}%"></div></div>`;
+  $('#main').innerHTML = pageHead('Students & Faces', adviser ? 'Your advisory class: ' + esc(S.boot.advisory || '') : 'Choose a section, then add learners and enroll their faces.', `<button class="btn p" id="stAdd">${ic('plus')} Add student</button>`) + `
   <div class="tiles">
     <div class="tile glass"><div class="k">Students</div><div class="v">${list.length}</div></div>
     <div class="tile glass"><div class="k">Faces enrolled</div><div class="v" style="color:var(--ok)">${enrolled}</div></div>
     <div class="tile glass"><div class="k">Not yet enrolled</div><div class="v" style="color:var(--late)">${list.length - enrolled}</div></div>
+    <div class="tile glass"><div class="k">Sections</div><div class="v">${secs.length}</div></div>
   </div>
-  <div class="card glass">
-    <div class="row" style="margin-bottom:12px">
-      <div class="field grow" style="margin:0"><label>Search</label><input id="stQ" placeholder="Name or LRN"></div>
-      <div class="field" style="margin:0"><label>Grade</label><select id="stG"><option value="">All</option>${grades.map(g => `<option>${esc(g)}</option>`).join('')}</select></div>
-      <div class="field" style="margin:0"><label>Section</label><select id="stS"><option value="">All</option>${secs.map(g => `<option>${esc(g)}</option>`).join('')}</select></div>
-      <div class="field" style="margin:0"><label>Face</label><select id="stF"><option value="">All</option><option value="1">Enrolled</option><option value="0">Not enrolled</option></select></div>
+  <div class="sec-layout">
+    <div class="card glass sec-list" id="secList">
+      <h3>Sections</h3>
+      ${adviser ? '' : `<div class="sec-it ${S.stSec === '' ? 'on' : ''}" data-sec=""><div class="grow"><b>All sections</b><small>${list.length} students · ${enrolled} enrolled</small></div></div>`}
+      ${grades.map(g => `<div class="sb-label" style="margin:12px 4px 6px">${esc(g || 'No grade')}</div>` + secs.filter(s => s.grade === g).map(s => `
+        <div class="sec-it ${S.stSec === s.name ? 'on' : ''}" data-sec="${esc(s.name)}"><div class="grow"><b>${esc(s.name)}</b><small>${s.total} students · ${s.enrolled} enrolled</small>${prog(s.enrolled, s.total)}</div></div>`).join('')).join('')}
+      ${secs.length ? '' : '<div class="help">No students yet.</div>'}
     </div>
-    <div class="help" style="margin-bottom:10px">Tip: for many students, paste them into the <b>Students</b> tab of the database Google Sheet (same columns), then reload this page.</div>
-    <div class="tablewrap"><table class="t"><thead><tr><th>LRN</th><th>Name</th><th>Sex</th><th>Grade</th><th>Track</th><th>Cluster</th><th>Section</th><th>Parent contact</th><th>Face</th><th></th></tr></thead><tbody id="stBody"></tbody></table></div>
+    <div class="card glass" style="min-width:0">
+      <div class="row" style="margin-bottom:12px">
+        <div class="grow"><b style="font-size:16px">${esc(S.stSec || 'All sections')}</b><div class="help" id="stCount"></div></div>
+        <div class="field" style="margin:0"><label>Search</label><input id="stQ" placeholder="Name or LRN"></div>
+        <div class="field" style="margin:0"><label>Face</label><select id="stF"><option value="">All</option><option value="1">Enrolled</option><option value="0">Not enrolled</option></select></div>
+      </div>
+      <div class="tablewrap"><table class="t"><thead><tr><th>#</th><th>LRN</th><th>Name</th><th>Sex</th><th>Grade · Track · Cluster</th>${S.stSec === '' ? '<th>Section</th>' : ''}<th>Face</th><th></th></tr></thead><tbody id="stBody"></tbody></table></div>
+      ${adviser ? '' : '<div class="help" style="margin-top:10px">Tip: for many students, paste them into the <b>Students</b> tab of the database Google Sheet (same columns), then reload this page.</div>'}
+    </div>
   </div>`;
   const draw = () => {
-    const q = $('#stQ').value.toLowerCase(), g = $('#stG').value, sc = $('#stS').value, f = $('#stF').value;
-    const rows = list.filter(s => (!q || (s.LastName + ' ' + s.FirstName + ' ' + s.LRN).toLowerCase().includes(q)) && (!g || s.GradeLevel === g) && (!sc || s.Section === sc) && (!f || (f === '1' ? s.Faces > 0 : s.Faces === 0)));
-    $('#stBody').innerHTML = rows.slice(0, 800).map(s => `<tr>
-      <td class="mono">${esc(s.LRN)}</td><td><b>${esc(s.LastName)}</b>, ${esc(s.FirstName)} ${esc(s.MiddleName)}</td><td>${esc(s.Sex)}</td>
-      <td>${esc(s.GradeLevel)}</td><td>${esc(s.Track)}</td><td>${esc(s.Cluster)}</td><td>${esc(s.Section)}</td>
-      <td class="help">${esc(s.ParentEmail)}${s.ParentPhone ? '<br>' + esc(s.ParentPhone) : ''}</td>
-      <td>${s.Faces ? '<span class="badge b-ok">Enrolled (' + s.Faces + ')</span>' : '<span class="badge b-late">None</span>'}</td>
+    const q = $('#stQ').value.toLowerCase(), f = $('#stF').value;
+    const rows = list.filter(s => (S.stSec === '' || (s.Section || '(No section)') === S.stSec) && (!q || (s.LastName + ' ' + s.FirstName + ' ' + s.LRN).toLowerCase().includes(q)) && (!f || (f === '1' ? s.Faces > 0 : s.Faces === 0)))
+      .sort((a, b) => ((a.Sex === 'M' ? '0' : '1') + a.LastName + a.FirstName).localeCompare((b.Sex === 'M' ? '0' : '1') + b.LastName + b.FirstName));
+    $('#stCount').textContent = rows.length + ' student(s)';
+    $('#stBody').innerHTML = rows.slice(0, 800).map((s, i) => `<tr>
+      <td>${i + 1}</td><td class="mono">${esc(s.LRN)}</td><td><b>${esc(s.LastName)}</b>, ${esc(s.FirstName)} ${esc(s.MiddleName)}</td><td>${esc(s.Sex)}</td>
+      <td class="cls">${esc(s.GradeLevel)}<br>${esc(s.Track === 'Technical-Professional' ? 'TechPro' : s.Track)}${s.Cluster ? ' · ' + esc(s.Cluster) : ''}</td>${S.stSec === '' ? `<td>${esc(s.Section)}</td>` : ''}
+      <td class="nowrap">${s.Faces ? '<span class="badge b-ok">Enrolled</span>' : '<span class="badge b-late">None</span>'}</td>
       <td style="white-space:nowrap"><button class="btn sm" data-ed="${esc(s.LRN)}">Edit</button> <button class="btn sm p" data-en="${esc(s.LRN)}">${s.Faces ? 'Re-enroll' : 'Enroll face'}</button></td></tr>`).join('') ||
-      '<tr><td colspan="10" class="loading">No students found.</td></tr>';
+      '<tr><td colspan="8" class="loading">No students in this section.</td></tr>';
   };
-  ['stQ', 'stG', 'stS', 'stF'].forEach(id => $('#' + id).oninput = draw);
+  ['stQ', 'stF'].forEach(id => $('#' + id).oninput = draw);
+  $('#secList').onclick = e => { const it = e.target.closest('.sec-it'); if (!it) return; S.stSec = it.dataset.sec; renderStudents(); };
   $('#stBody').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.ed) studentForm(list.find(s => s.LRN === b.dataset.ed));
     if (b.dataset.en) enrollFace(list.find(s => s.LRN === b.dataset.en));
   };
-  $('#stAdd').onclick = () => studentForm({});
+  $('#stAdd').onclick = () => studentForm({ Section: S.stSec && S.stSec !== '(No section)' ? S.stSec : '' });
   draw();
 }
+
+const CLUSTERS = {
+  'Academic': [['ASSH', 'Arts, Social Sciences, and Humanities (ASSH)'], ['BE', 'Business and Entrepreneurship (BE)'], ['STEM', 'Science, Technology, Engineering, and Mathematics (STEM)']],
+  'Technical-Professional': [['H&T', 'Hospitality and Tourism (H&T)'], ['ICT', 'ICT Support and Computer Programming Technologies (ICT)']]
+};
 function studentForm(s) {
+  const adviser = S.me.role === 'Adviser';
+  const advSecs = String(S.boot.advisory || '').split(',').map(x => x.trim()).filter(Boolean);
+  const knownSecs = [...new Set((S.students || []).map(x => x.Section).filter(Boolean))].sort();
   const f = (k, l, ph, type) => `<div class="field"><label>${l}</label><input id="sf_${k}" type="${type || 'text'}" value="${esc(s[k] || '')}" placeholder="${ph || ''}"></div>`;
+  const sel = (id, label, opts, cur, ph) => `<div class="field"><label>${label}</label><select id="${id}">${ph ? `<option value="">${ph}</option>` : ''}${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
+  const track = s.Track === 'TechPro' ? 'Technical-Professional' : (s.Track || '');
   modal(`<h2>${s.LRN ? 'Edit student' : 'Add student'}</h2>
-    <div class="grid2">${f('LRN', 'LRN (12 digits)', '136xxxxxxxxx')}<div class="field"><label>Sex</label><select id="sf_Sex"><option value="M" ${s.Sex === 'M' ? 'selected' : ''}>Male</option><option value="F" ${s.Sex === 'F' ? 'selected' : ''}>Female</option></select></div></div>
+    <div class="grid2">${f('LRN', 'LRN (12 digits)', '136xxxxxxxxx')}${sel('sf_Sex', 'Sex', [['M', 'Male'], ['F', 'Female']], s.Sex || 'M')}</div>
     <div class="grid3">${f('LastName', 'Last name')}${f('FirstName', 'First name')}${f('MiddleName', 'Middle name')}</div>
-    <div class="grid2">${f('GradeLevel', 'Grade level', 'Grade 11')}<div class="field"><label>Track</label><input id="sf_Track" list="trackList" value="${esc(s.Track || '')}" placeholder="Academic / TechPro"><datalist id="trackList"><option>Academic</option><option>TechPro</option><option>TVL</option><option>Sports</option><option>Arts and Design</option></datalist></div></div>
-    <div class="grid2">${f('Cluster', 'Cluster / Strand', 'STEM, ICT, HE…')}${f('Section', 'Section')}</div>
+    <div class="grid2">${sel('sf_GradeLevel', 'Grade level', [['Grade 11', 'Grade 11'], ['Grade 12', 'Grade 12']], s.GradeLevel || '', 'Choose grade level')}
+      ${sel('sf_Track', 'Track', [['Academic', 'Academic'], ['Technical-Professional', 'Technical-Professional']], track, 'Choose track')}</div>
+    <div class="field"><label>Cluster</label><select id="sf_Cluster"></select></div>
+    <div class="field"><label>Section</label>${adviser
+      ? `<select id="sf_Section">${advSecs.map(x => `<option ${x === s.Section ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`
+      : `<input id="sf_Section" list="secList2" value="${esc(s.Section || '')}" placeholder="Type or choose a section"><datalist id="secList2">${knownSecs.map(x => `<option>${esc(x)}</option>`).join('')}</datalist>`}</div>
     <div class="grid3">${f('ParentName', 'Parent / guardian')}${f('ParentEmail', 'Parent email', '', 'email')}${f('ParentPhone', 'Parent mobile', '09xxxxxxxxx')}</div>
-    <div class="field"><label>Status</label><select id="sf_Status">${['Active', 'Inactive', 'Transferred', 'Dropped'].map(x => `<option ${s.Status === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+    ${sel('sf_Status', 'Status', ['Active', 'Inactive', 'Transferred', 'Dropped'].map(x => [x, x]), s.Status || 'Active')}
     <div class="row" style="justify-content:flex-end"><button class="btn" id="sfCancel">Cancel</button><button class="btn p" id="sfSave">Save</button></div>`);
+  const fillCluster = () => {
+    const opts = CLUSTERS[$('#sf_Track').value] || [];
+    const cur = s.Cluster || '';
+    const extra = cur && !opts.some(o => o[0] === cur) && !$('#sf_Track').dataset.changed ? [[cur, cur]] : [];
+    $('#sf_Cluster').innerHTML = (opts.length ? '<option value="">Choose cluster</option>' : '<option value="">Choose a track first</option>') +
+      extra.concat(opts).map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
+  };
+  $('#sf_Track').onchange = () => { $('#sf_Track').dataset.changed = 1; fillCluster(); };
+  fillCluster();
   if (s.LRN) $('#sf_LRN').readOnly = true;
   $('#sfCancel').onclick = closeModal;
   $('#sfSave').onclick = async () => {
     const o = {}; ['LRN', 'Sex', 'LastName', 'FirstName', 'MiddleName', 'GradeLevel', 'Track', 'Cluster', 'Section', 'ParentName', 'ParentEmail', 'ParentPhone', 'Status'].forEach(k => o[k] = $('#sf_' + k).value.trim());
+    if (!o.GradeLevel || !o.Track || !o.Cluster || !o.Section) return toast('Please choose Grade level, Track, Cluster and Section.', true);
     $('#sfSave').disabled = true;
-    try { S.students = await api('saveStudent', o); closeModal(); renderStudents(); toast('Student saved'); }
+    try { S.students = await api('saveStudent', o); S.stSec = o.Section; closeModal(); renderStudents(); toast('Student saved'); }
     catch (e) { fail(e); $('#sfSave').disabled = false; }
   };
 }
 
-/* ---------- Face enrollment ---------- */
-const NEED = 5;
+/* Guided enrollment: 5 head poses × 3 good samples each. Each pose is averaged into one
+   descriptor, so the system knows the whole face (front, both sides, up, down). */
+const POSES = [
+  { k: 'front', t: 'Front', say: 'Tumingin nang diretso sa camera.', ok: (y, p) => Math.abs(y) < 0.14 && Math.abs(p) < 0.16 },
+  { k: 'sideA', t: 'Side 1', say: 'Dahan-dahang ilingon ang ulo sa isang gilid.', ok: (y) => Math.abs(y) > 0.2 && Math.abs(y) < 0.65 },
+  { k: 'sideB', t: 'Side 2', say: 'Ngayon, ilingon naman sa kabilang gilid.', ok: (y, p, st) => Math.abs(y) > 0.2 && Math.abs(y) < 0.65 && Math.sign(y) !== st.ySign },
+  { k: 'tiltA', t: 'Chin up', say: 'Bahagyang itaas ang baba (chin up).', ok: (y, p) => Math.abs(p) > 0.12 && Math.abs(p) < 0.55 && Math.abs(y) < 0.22 },
+  { k: 'tiltB', t: 'Chin down', say: 'Bahagyang ibaba ang baba (chin down).', ok: (y, p, st) => Math.abs(p) > 0.12 && Math.abs(p) < 0.55 && Math.abs(y) < 0.22 && Math.sign(p) !== st.pSign }
+];
+const PER_POSE = 3;
+function avgEmb(list) {
+  const n = list[0].length, out = new Array(n).fill(0);
+  list.forEach(e => { for (let i = 0; i < n; i++) out[i] += e[i]; });
+  for (let i = 0; i < n; i++) out[i] /= list.length;
+  return out;
+}
 async function enrollFace(s) {
   const name = s.LastName + ', ' + s.FirstName;
   const camOpts = CAM.list.map(c => `<option value="${esc(c.id)}" ${c.id === store.get('sg_cam', '') ? 'selected' : ''}>${esc(c.label)}</option>`).join('');
   modal(`<h2>Enroll face — ${esc(name)}</h2>
-    <div class="row" style="margin-bottom:10px;align-items:center"><div class="help grow">LRN ${esc(s.LRN)} · ${esc([s.GradeLevel, s.Cluster, s.Section].join(' / '))}</div>
+    <div class="row" style="margin-bottom:10px;align-items:center"><div class="help grow">LRN ${esc(s.LRN)} · ${esc([s.GradeLevel, s.Track, s.Cluster, s.Section].filter(Boolean).join(' / '))}</div>
       <div class="camsel" style="min-width:220px">${ic('video')}<select id="eCam">${camOpts || '<option value="">Default camera</option>'}</select></div></div>
-    <div class="enroll-cam"><video id="eVideo" playsinline muted></video><canvas id="eCanvas"></canvas></div>
+    <div class="enroll-cam"><video id="eVideo" playsinline muted></video><canvas id="eCanvas"></canvas><div class="e-say" id="eSay">Loading…</div></div>
+    <div class="poses" id="ePoses">${POSES.map(p => `<div class="pose" data-k="${p.k}"><b>${p.t}</b><span>0/${PER_POSE}</span></div>`).join('')}</div>
     <div class="progress"><div id="eBar"></div></div>
-    <div id="eMsg" style="font-weight:700;margin-bottom:6px">Loading face engine…</div>
-    <div class="help">Good light on the face, no cap or mask, eyeglasses OK. Look straight, then turn the head slightly left and right.</div>
+    <div id="eMsg" style="font-weight:700;margin-bottom:6px;min-height:20px"></div>
+    <div class="help">One student only, good light in front of the face, no cap, mask or hair covering the face. Eyeglasses are OK if they are worn every day.</div>
     <div class="row" style="justify-content:space-between;margin-top:14px">
       <div>${s.Faces ? '<button class="btn r" id="eClear">Remove enrolled face</button>' : ''}</div>
-      <div class="row"><button class="btn" id="eCancel">Cancel</button><button class="btn" id="eRetry" disabled>Retake</button><button class="btn p" id="eSave" disabled>Save face</button></div>
+      <div class="row"><button class="btn" id="eCancel">Cancel</button><button class="btn" id="eRetry">Start over</button><button class="btn p" id="eSave" disabled>Save face</button></div>
     </div>`);
-  let stream = null, running = false, samples = [], photo = '', lastT = 0;
-  const v = $('#eVideo'), c = $('#eCanvas'), msg = t => { const m = $('#eMsg'); if (m) m.textContent = t; };
+  let stream = null, running = false, lastT = 0, photo = '', photoScore = 0;
+  let st = { step: 0, got: POSES.map(() => []), ySign: 0, pSign: 0, noRot: false };
+  const v = $('#eVideo'), c = $('#eCanvas');
+  const msg = t => { const m = $('#eMsg'); if (m) m.textContent = t; };
+  const say = t => { const m = $('#eSay'); if (m) m.textContent = t; };
+  const thr = () => (DB && DB.cfg ? DB.cfg.matchThreshold : 0.7);
+  const paint = () => {
+    $$('#ePoses .pose').forEach((el, i) => { el.classList.toggle('on', i === st.step); el.classList.toggle('done', st.got[i].length >= PER_POSE); el.querySelector('span').textContent = st.got[i].length + '/' + PER_POSE; });
+    const n = st.got.reduce((a, g) => a + g.length, 0);
+    $('#eBar').style.width = (n / (POSES.length * PER_POSE) * 100) + '%';
+  };
+  const reset = () => { st = { step: 0, got: POSES.map(() => []), ySign: 0, pSign: 0, noRot: false }; photo = ''; photoScore = 0; $('#eSave').disabled = true; paint(); msg(''); };
   const end = () => { running = false; stopStream(stream); };
   $('#eCancel').onclick = () => { end(); closeModal(); };
   if ($('#eClear')) $('#eClear').onclick = async () => {
@@ -673,25 +800,31 @@ async function enrollFace(s) {
     try { await api('clearFaces', s.LRN); end(); closeModal(); toast('Face removed'); DB = null; viewStudents(); } catch (e) { fail(e); }
   };
   const start = async () => {
-    try { stopStream(stream); stream = await openCamera(v, $('#eCam').value); running = true; msg('Look at the camera…'); loop(); }
+    try { stopStream(stream); stream = await openCamera(v, $('#eCam').value); running = true; loop(); }
     catch (e) { const m = camError(e); msg(m.t + ' — ' + m.d); }
   };
   $('#eCam').onchange = () => { running = false; store.set('sg_cam', $('#eCam').value); setTimeout(start, 100); };
-  $('#eRetry').onclick = () => { samples = []; photo = ''; $('#eSave').disabled = true; $('#eRetry').disabled = true; $('#eBar').style.width = '0%'; if (!running) { running = true; loop(); } };
+  $('#eRetry').onclick = () => { reset(); if (!running) { running = true; loop(); } };
   $('#eSave').onclick = async () => {
-    if (DB && DB.emb.length) {
-      const others = samples.map(x => bestMatch(x.raw)).filter(m => m && m.lrn !== s.LRN && m.sim >= DB.cfg.matchThreshold + 0.05);
-      if (others.length >= 2) {
-        const o = DB.students[others[0].lrn];
-        if (!confirm('Warning: this face looks like ' + (o ? o.n : others[0].lrn) + ' (already enrolled). Save anyway?')) return;
+    const poses = st.got.filter(g => g.length).map(g => avgEmb(g));
+    // uniqueness: this face must not already belong to another student
+    if (DB && DB.lrns && DB.lrns.length) {
+      let worst = null;
+      poses.forEach(e => { const m = identify(e, s.LRN); if (m && (!worst || m.sim > worst.sim)) worst = m; });
+      if (worst && worst.sim >= thr()) {
+        const o = DB.students[worst.lrn];
+        const who = o ? o.n + ' (' + [o.g, o.s].filter(Boolean).join(' ') + ')' : worst.lrn;
+        if (S.me.role !== 'Owner') { msg('This face is already enrolled as ' + who + '. Ask the Owner to check.'); return; }
+        if (!confirm('This face is already enrolled as ' + who + ' (' + Math.round(worst.sim * 100) + '%).\n\nSave anyway? Only do this if you are sure they are different people.')) return;
       }
     }
     $('#eSave').disabled = true; msg('Saving…');
     try {
-      await api('saveFaces', s.LRN, samples.map(x => ({ e: x.e, s: x.s })), photo);
+      await api('saveFaces', s.LRN, poses.map(e => encEmb(e)), photo);
       end(); closeModal(); toast('Face enrolled: ' + name); DB = null; viewStudents();
     } catch (e) { fail(e); $('#eSave').disabled = false; msg('Save failed. Try again.'); }
   };
+  paint();
   try { await getHuman(); if (!DB) await loadDB().catch(() => null); await start(); }
   catch (e) { msg('Error: ' + e.message); }
 
@@ -700,35 +833,53 @@ async function enrollFace(s) {
       let res; try { res = await human.detect(v); } catch (e) { await sleep(200); continue; }
       const W = v.videoWidth, H = v.videoHeight; if (c.width !== W) { c.width = W; c.height = H; }
       const ctx = c.getContext('2d'); ctx.clearRect(0, 0, W, H);
+      const P = POSES[st.step];
+      say(P ? P.say : 'Tapos na!');
       const faces = res.face || [];
-      if (faces.length !== 1) { msg(faces.length ? 'Only one face should be in the camera.' : 'No face detected.'); faces.forEach(f => drawFace(ctx, W, f.box, '#ff6b5e', null, true)); }
-      else {
-        const f = faces[0];
-        const okSize = f.box[2] >= W * 0.18, okScore = f.score >= 0.6;
-        const okLive = !(DB && DB.cfg && DB.cfg.antispoof) || typeof f.real !== 'number' || f.real >= DB.cfg.antispoofMin;
-        drawFace(ctx, W, f.box, okSize && okScore && okLive ? '#c4f04d' : '#ffb547', null, true);
-        if (!okSize) msg('Move closer to the camera.');
-        else if (!okLive) msg('Live face not detected. Remove phone/photo and face the camera.');
-        else if (!okScore) msg('Hold still, face the camera.');
-        else if (f.embedding && f.embedding.length && performance.now() - lastT > 450) {
-          lastT = performance.now();
-          const enc = encEmb(f.embedding); enc.raw = Array.from(f.embedding);
-          samples.push(enc);
-          if (!photo) photo = thumb(v, f.box);
-          $('#eBar').style.width = (samples.length / NEED * 100) + '%';
-          msg(samples.length < NEED ? 'Captured ' + samples.length + '/' + NEED + ' — turn the head slightly…' : 'Done! Press “Save face”.');
-          if (samples.length >= NEED) { running = false; $('#eSave').disabled = false; $('#eRetry').disabled = false; }
+      if (faces.length !== 1) { msg(faces.length ? 'Isang mukha lang dapat ang nasa camera.' : 'No face detected.'); faces.forEach(f => drawFace(ctx, W, f.box, '#ff6b5e', null, true)); await sleep(0); continue; }
+      const f = faces[0];
+      const rot = f.rotation && f.rotation.angle;
+      const yaw = rot ? rot.yaw : 0, pitch = rot ? rot.pitch : 0;
+      if (!rot) st.noRot = true;
+      const okSize = f.box[2] >= W * 0.2, okScore = (f.faceScore || f.score) >= 0.75;
+      const okLive = !(DB && DB.cfg && DB.cfg.antispoof) || typeof f.real !== 'number' || f.real >= DB.cfg.antispoofMin;
+      const okPose = st.noRot || P.ok(yaw, pitch, st);
+      const good = okSize && okScore && okLive && okPose && f.embedding && f.embedding.length;
+      drawFace(ctx, W, f.box, good ? '#c4f04d' : '#ffb547', null, true);
+      if (!okSize) msg('Lumapit pa sa camera.');
+      else if (!okLive) msg('Live face not detected. Alisin ang phone/photo at humarap sa camera.');
+      else if (!okScore) msg('Huminto sandali at humarap nang maayos.');
+      else if (!okPose) msg(P.say);
+      else if (performance.now() - lastT > 350) {
+        lastT = performance.now();
+        const emb = Array.from(f.embedding);
+        // consistency: every sample must look like the same person as the front samples
+        const front = st.got[0];
+        if (front.length) {
+          const sim = human.match.similarity(emb, avgEmb(front));
+          const need = st.step === 0 ? thr() : thr() - 0.15;
+          if (sim < need) { msg('Hindi malinaw ang sample — dahan-dahan lang at huwag gumalaw nang mabilis.'); await sleep(0); continue; }
         }
+        st.got[st.step].push(emb);
+        if (st.step === 1 && !st.ySign) st.ySign = Math.sign(yaw) || 1;
+        if (st.step === 3 && !st.pSign) st.pSign = Math.sign(pitch) || 1;
+        if (st.step === 0 && (f.faceScore || f.score) >= photoScore) { photoScore = f.faceScore || f.score; photo = thumb(v, f.box, 240, true); }
+        if (st.got[st.step].length >= PER_POSE) st.step++;
+        paint();
+        msg(st.step < POSES.length ? 'Good! ' + POSES[st.step].say : 'Kumpleto na! Press “Save face”.');
+        if (st.step >= POSES.length) { running = false; say('Kumpleto na!'); $('#eSave').disabled = false; }
       }
       await sleep(0);
     }
   }
 }
-function thumb(video, box) {
-  const [x, y, w, h] = box, pad = w * 0.35, sz = 240;
+
+function thumb(video, box, sz, mirror) {
+  sz = sz || 240; if (mirror === undefined) mirror = true;
+  const [x, y, w, h] = box, pad = w * 0.35;
   const c = document.createElement('canvas'); c.width = c.height = sz;
   const ctx = c.getContext('2d');
-  ctx.translate(sz, 0); ctx.scale(-1, 1);
+  if (mirror) { ctx.translate(sz, 0); ctx.scale(-1, 1); }
   ctx.drawImage(video, Math.max(0, x - pad), Math.max(0, y - pad), w + pad * 2, h + pad * 2, 0, 0, sz, sz);
   return c.toDataURL('image/jpeg', 0.8);
 }
@@ -804,6 +955,7 @@ function renderReport() {
     <div class="tile glass"><div class="k">${r.single ? 'Late' : 'Late (days)'}</div><div class="v" style="color:var(--late)">${late}</div></div>
     <div class="tile glass"><div class="k">${r.single ? 'Absent' : 'Absent (days)'}</div><div class="v" style="color:var(--bad)">${absent}</div></div>
     <div class="tile glass"><div class="k">Attendance rate</div><div class="v">${rate}%</div></div>
+    ${S.me.role === 'Adviser' ? '' : `<div class="tile glass"><div class="k">Unrecognized faces</div><div class="v" style="color:var(--bad)">${r.unrecognized || 0}</div></div>`}
   </div>
   <div class="card glass" style="margin-bottom:14px"><h3>Per section</h3><div class="tablewrap" style="max-height:300px">${secTable}</div></div>
   <div class="card glass"><h3>Per student</h3><div class="tablewrap">${stTable}</div></div>`;
@@ -878,27 +1030,30 @@ async function viewUsers() {
 function renderUsers(list) {
   const pend = list.filter(u => u.Status === 'Pending');
   S.pending = pend.length; renderSide();
-  const roleSel = (cur, id) => `<select data-role="${esc(id)}">${['Officer', 'Guard', 'Admin', 'Viewer'].map(r => `<option ${cur === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`;
+  const ROLES = ['Officer', 'Adviser', 'Guard', 'Admin', 'Viewer'];
+  const roleSel = (cur, id) => `<select data-role="${esc(id)}">${ROLES.map(r => `<option ${cur === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`;
+  const secIn = (u) => `<input data-sec="${esc(u.Email)}" value="${esc(u.Sections || '')}" placeholder="Advisory section(s)" style="width:160px">`;
   $('#main').innerHTML = pageHead('Users', 'Approve or decline access requests from ' + DOMAINS.map(d => '@' + d).join(' / ') + ' accounts.') + `
   <div class="card glass" style="margin-bottom:14px"><h3>Pending requests <span class="badge b-late">${pend.length}</span></h3>
-    ${pend.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Position</th><th>Requested</th><th>Role</th><th></th></tr></thead><tbody>
-    ${pend.map(u => `<tr><td><b>${esc(u.Name)}</b></td><td>${esc(u.Email)}</td><td>${esc(u.Position)}</td><td class="help">${esc(u.RequestedAt)}</td><td>${roleSel('Officer', u.Email)}</td>
+    ${pend.length ? `<div class="tablewrap"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Position</th><th>Requested</th><th>Role</th><th>Advisory</th><th></th></tr></thead><tbody>
+    ${pend.map(u => `<tr><td><b>${esc(u.Name)}</b></td><td>${esc(u.Email)}</td><td>${esc(u.Position)}</td><td class="help">${esc(u.RequestedAt)}</td><td>${roleSel('Officer', u.Email)}</td><td>${secIn(u)}</td>
       <td style="white-space:nowrap"><button class="btn sm p" data-ap="${esc(u.Email)}">Approve</button> <button class="btn sm r" data-de="${esc(u.Email)}">Decline</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="help">No pending requests.</div>'}
   </div>
   <div class="card glass"><h3>All users</h3>
-    <div class="help" style="margin-bottom:10px"><b>Officer</b> – gate scanner only on days assigned in Officer of the Day · <b>Guard</b> – gate scanner any day · <b>Admin</b> – scanner, students &amp; face enrollment, reports · <b>Viewer</b> – reports only. Only the Owner manages settings, schedule and users.</div>
-    <div class="tablewrap"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Position</th><th>Role</th><th>Status</th><th>Updated</th><th></th></tr></thead><tbody>
-    ${list.filter(u => u.Status !== 'Pending').map(u => `<tr><td>${esc(u.Name)}</td><td>${esc(u.Email)}</td><td>${esc(u.Position)}</td><td>${roleSel(u.Role, u.Email)}</td><td>${badge(u.Status)}</td><td class="help">${esc(u.ActionAt)}</td>
-      <td style="white-space:nowrap">${u.Status === 'Approved' ? `<button class="btn sm" data-ap="${esc(u.Email)}">Update role</button> <button class="btn sm r" data-di="${esc(u.Email)}">Disable</button>` : `<button class="btn sm p" data-ap="${esc(u.Email)}">Approve</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="loading">No users yet.</td></tr>'}</tbody></table></div>
+    <div class="help" style="margin-bottom:10px"><b>Officer</b> – gate scanner only on assigned days · <b>Adviser</b> – sees and enrolls only their advisory section(s), and their reports · <b>Guard</b> – gate scanner any day · <b>Admin</b> – scanner, all students &amp; faces, reports · <b>Viewer</b> – reports only. For an Adviser, type the section name(s) exactly as in Students, separated by commas.</div>
+    <div class="tablewrap"><table class="t"><thead><tr><th>Name</th><th>Email</th><th>Position</th><th>Role</th><th>Advisory</th><th>Status</th><th></th></tr></thead><tbody>
+    ${list.filter(u => u.Status !== 'Pending').map(u => `<tr><td>${esc(u.Name)}</td><td>${esc(u.Email)}</td><td>${esc(u.Position)}</td><td>${roleSel(u.Role, u.Email)}</td><td>${secIn(u)}</td><td>${badge(u.Status)}</td>
+      <td style="white-space:nowrap">${u.Status === 'Approved' ? `<button class="btn sm" data-ap="${esc(u.Email)}">Update</button> <button class="btn sm r" data-di="${esc(u.Email)}">Disable</button>` : `<button class="btn sm p" data-ap="${esc(u.Email)}">Approve</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="loading">No users yet.</td></tr>'}</tbody></table></div>
   </div>`;
   $('#main').onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset, email = d.ap || d.de || d.di; if (!email) return;
     const role = ($$('select[data-role]').find(x => x.dataset.role === email) || {}).value;
+    const secs = ($$('input[data-sec]').find(x => x.dataset.sec === email) || {}).value || '';
     const status = d.ap ? 'Approved' : d.de ? 'Declined' : 'Disabled';
     if (status !== 'Approved' && !confirm((status === 'Declined' ? 'Decline ' : 'Disable ') + email + '?')) return;
     b.disabled = true;
-    try { renderUsers(await api('setUserStatus', email, status, role)); toast(email + ' → ' + status); } catch (err) { fail(err); b.disabled = false; }
+    try { renderUsers(await api('setUserStatus', email, status, role, secs)); toast(email + ' → ' + status); } catch (err) { fail(err); b.disabled = false; }
   };
 }
 
@@ -942,12 +1097,15 @@ function renderSettings(d) {
       </div>
       <div class="card glass" style="margin-bottom:14px"><h3>Face recognition</h3>
         <div class="grid2">
-          ${inp('matchThreshold', 'Match threshold (0.40–0.80)', 'number', 'Higher = stricter. Start at 0.55.')}
+          ${inp('matchThreshold', 'Match threshold (0.60–0.85)', 'number', 'Higher = stricter. Default 0.70. Raise it if a wrong name appears.')}
+          ${inp('matchMargin', 'Margin vs next student', 'number', 'Best match must beat the 2nd best by this much (0.06).')}
           ${inp('confirmFrames', 'Confirm frames', 'number', 'Same face must match 2–3 frames in a row.')}
           ${inp('cooldownMinutes', 'Re-scan cooldown (minutes)', 'number', 'Ignore repeat scans within this time.')}
           ${inp('antispoofMin', 'Anti-spoof minimum (0–1)', 'number', 'Lower it if real students are rejected.')}
         </div>
         ${chk('antispoof', 'Block photos / phone screens (anti-spoof)')}
+        ${chk('recordUnknown', 'Record unrecognized faces (visitors / not enrolled)')}
+        ${inp('unknownCooldownMinutes', 'Record the same unrecognized person again after (minutes)', 'number')}
       </div>
       <div class="card glass"><h3>Parent notifications</h3>
         ${chk('notifyEmail', 'Send email to parent (free)')}${chk('notifyOnIn', 'Notify on Time In')}${chk('notifyOnOut', 'Notify on Time Out')}
@@ -967,8 +1125,8 @@ function renderSettings(d) {
   };
   $('#setSave').onclick = async () => {
     const o = {};
-    ['schoolName', 'appName', 'principalName', 'principalPosition', 'matchThreshold', 'confirmFrames', 'cooldownMinutes', 'antispoofMin', 'smsApiKey', 'smsSender', 'graceMinutes'].forEach(k => o[k] = $('#set_' + k).value);
-    ['antispoof', 'notifyEmail', 'notifyOnIn', 'notifyOnOut', 'notifySms'].forEach(k => o[k] = $('#set_' + k).checked ? 'true' : 'false');
+    ['schoolName', 'appName', 'principalName', 'principalPosition', 'matchThreshold', 'matchMargin', 'unknownCooldownMinutes', 'confirmFrames', 'cooldownMinutes', 'antispoofMin', 'smsApiKey', 'smsSender', 'graceMinutes'].forEach(k => o[k] = $('#set_' + k).value);
+    ['antispoof', 'recordUnknown', 'notifyEmail', 'notifyOnIn', 'notifyOnOut', 'notifySms'].forEach(k => o[k] = $('#set_' + k).checked ? 'true' : 'false');
     try {
       renderSettings(await api('saveSettings', o)); DB = null;
       Object.assign(S.boot, { schoolName: o.schoolName, appName: o.appName, principalName: o.principalName, principalPosition: o.principalPosition });
@@ -1024,33 +1182,82 @@ function renderOfficers(d) {
   $('#main').innerHTML = pageHead('Officer of the Day', 'Assign who runs the gate scanner each day. Their name appears as “Prepared by” in reports.') + `
   <div class="of-grid">
     <div class="card glass"><h3>${ic('cal')} Assign officer</h3>
-      ${users.length ? '' : '<div class="help" style="margin-bottom:10px">No approved users yet. Ask the officer to sign in and request access, then approve them in Users (role: <b>Officer</b>).</div>'}
-      <div class="field"><label>Officer</label><select id="ofU">${users.map(u => `<option value="${esc(u.email)}">${esc(u.name)} — ${esc(u.position || u.role)}</option>`).join('')}</select></div>
+      <div class="field"><label>Officer name</label><input id="ofName" list="ofUsers" placeholder="Type a name or choose a user"><datalist id="ofUsers">${users.map(u => `<option value="${esc(u.name)}">${esc(u.email)} · ${esc(u.role)}</option>`).join('')}</datalist>
+        <span class="help" id="ofHint">You can type any name. Choosing an approved user also lets them open the Gate Scanner on those days.</span></div>
+      <div class="field"><label>Position</label><input id="ofPos" placeholder="e.g. Teacher III"></div>
       <div class="grid2"><div class="field"><label>From</label><input type="date" id="ofF" value="${d.today}"></div><div class="field"><label>To</label><input type="date" id="ofT" value="${d.today}"></div></div>
       <label style="display:flex;gap:9px;align-items:center;margin:4px 0 12px;font-weight:600"><input type="checkbox" id="ofC" checked> Class days only (skip weekends/holidays)</label>
-      <button class="btn p" id="ofAdd" style="width:100%;justify-content:center" ${users.length ? '' : 'disabled'}>${ic('plus')} Assign</button>
-      <div class="help" style="margin-top:12px">Users with role <b>Officer</b> can open the Gate Scanner only on their assigned days. They may sign in with @deped.gov.ph or @depedlaspinas.ph.</div>
+      <button class="btn p" id="ofAdd" style="width:100%;justify-content:center">${ic('plus')} Assign</button>
     </div>
-    <div class="card glass">
+    <div class="card glass" style="min-width:0">
       <div class="row" style="margin-bottom:12px;align-items:center"><h3 style="margin:0" class="grow">Schedule</h3>
         <input type="date" id="ofVF" value="${V.from}"><span class="help">to</span><input type="date" id="ofVT" value="${V.to}"><button class="btn sm" id="ofGo">Show</button></div>
-      <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px">
-        ${days.map(x => `<div class="glass" style="border-radius:14px;padding:9px;min-height:92px;${x.k === d.today ? 'border-color:var(--accent);box-shadow:0 0 0 2px rgba(196,240,77,.35)' : ''}">
-          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--txt-2);font-weight:700"><span>${x.dow}</span><span>${x.mon} ${x.day}</span></div>
-          ${(byDate[x.k] || []).map(r => `<div style="margin-top:6px;padding:5px 7px;border-radius:9px;background:rgba(196,240,77,.14);font-size:11.5px;font-weight:700;display:flex;gap:4px;align-items:center"><span style="flex:1;line-height:1.25;overflow-wrap:anywhere" title="${esc(r.Email)}">${esc(r.Name)}</span><button data-rm="${esc(r.Date)}|${esc(r.Email)}" style="border:0;background:none;cursor:pointer;color:var(--txt-2);padding:0">✕</button></div>`).join('')}
+      <div class="cal7">
+        ${days.map(x => `<div class="glass calday ${x.k === d.today ? 'today' : ''}">
+          <div class="cal-h"><span>${x.dow}</span><span>${x.mon} ${x.day}</span></div>
+          ${(byDate[x.k] || []).map(r => `<div class="cal-o"><span title="${esc(r.Email || 'Typed name')}">${esc(r.Name)}${r.Email ? '' : '<small class="help" style="display:block;font-weight:600">typed name</small>'}</span><button data-rm="${esc(r.Date)}|${esc(r.Email || r.Name)}" aria-label="Remove">✕</button></div>`).join('')}
         </div>`).join('')}
       </div>
     </div>
   </div>`;
+  const findUser = () => users.find(u => u.name.toLowerCase() === $('#ofName').value.trim().toLowerCase());
+  $('#ofName').oninput = () => {
+    const u = findUser();
+    $('#ofHint').textContent = u ? 'Approved user: ' + u.email + ' (' + u.role + ')' : 'Typed name (will appear in reports only).';
+    if (u && !$('#ofPos').value) $('#ofPos').value = u.position || '';
+  };
   $('#ofAdd').onclick = async () => {
+    const u = findUser(), nm = $('#ofName').value.trim();
+    if (!nm) return toast('Type the officer’s name.', true);
     $('#ofAdd').disabled = true;
-    try { renderOfficers(await api('assignOfficer', { email: $('#ofU').value, from: $('#ofF').value, to: $('#ofT').value, classDaysOnly: $('#ofC').checked, viewFrom: V.from, viewTo: V.to })); toast('Officer assigned'); }
+    try { renderOfficers(await api('assignOfficer', { email: u ? u.email : '', name: nm, position: $('#ofPos').value.trim(), from: $('#ofF').value, to: $('#ofT').value, classDaysOnly: $('#ofC').checked, viewFrom: V.from, viewTo: V.to })); toast('Officer assigned'); }
     catch (e) { fail(e); $('#ofAdd').disabled = false; }
   };
   $('#ofGo').onclick = () => { S.ofView = { from: $('#ofVF').value, to: $('#ofVT').value }; viewOfficers(); };
   $('#main').onclick = async e => {
     const b = e.target.closest('button[data-rm]'); if (!b) return;
-    const [date, email] = b.dataset.rm.split('|');
-    try { renderOfficers(await api('removeOfficer', date, email, V.from, V.to)); } catch (err) { fail(err); }
+    const ix = b.dataset.rm.indexOf('|');
+    try { renderOfficers(await api('removeOfficer', b.dataset.rm.slice(0, ix), b.dataset.rm.slice(ix + 1), V.from, V.to)); } catch (err) { fail(err); }
+  };
+}
+
+/* ============================ UNRECOGNIZED FACES (Owner/Admin) ============================ */
+const UNK_STATUS = ['Pending', 'Visitor', 'Student – not enrolled', 'Staff', 'Resolved'];
+async function viewUnknown() {
+  const t = S.boot.today;
+  S.unkView = S.unkView || { from: t, to: t };
+  $('#main').innerHTML = pageHead('Unrecognized Faces', 'Faces at the gate that did not match any enrolled student.') + '<div class="loading">Loading…</div>';
+  try { renderUnknown(await api('getUnknown', S.unkView.from, S.unkView.to)); } catch (e) { fail(e); }
+}
+function renderUnknown(list) {
+  const V = S.unkView;
+  if (V.from === S.boot.today && V.to === S.boot.today) { S.unkToday = list.filter(r => r.Status === 'Pending').length; renderSide(); }
+  const cnt = st => list.filter(r => r.Status === st).length;
+  $('#main').innerHTML = pageHead('Unrecognized Faces', 'Faces at the gate that did not match any enrolled student.', `
+    <div class="row" style="align-items:center"><input type="date" id="ukF" value="${V.from}"><span class="help">to</span><input type="date" id="ukT" value="${V.to}"><button class="btn" id="ukGo">Show</button></div>`) + `
+  <div class="tiles">
+    <div class="tile glass"><div class="k">Recorded</div><div class="v">${list.length}</div></div>
+    <div class="tile glass"><div class="k">Pending review</div><div class="v" style="color:var(--late)">${cnt('Pending')}</div></div>
+    <div class="tile glass"><div class="k">Visitors</div><div class="v" style="color:var(--info)">${cnt('Visitor')}</div></div>
+    <div class="tile glass"><div class="k">Students not enrolled</div><div class="v" style="color:var(--bad)">${cnt('Student – not enrolled')}</div></div>
+  </div>
+  <div class="unk-grid">
+    ${list.map(r => `<div class="card glass unk-card">
+      <div class="unk-ph">${r.Photo ? `<img src="${esc(r.Photo)}" alt="">` : ic('alert')}</div>
+      <div class="unk-b">
+        <div class="unk-top"><b>${esc(longDate(r.Date))}</b>${badge(r.Status)}</div>
+        <div class="help">${t12(r.Time)} · ${esc(r.Device || 'Gate')}</div>
+        <div class="field" style="margin:8px 0 6px"><label>Who is this?</label><select data-st="${esc(r.ID)}">${UNK_STATUS.map(x => `<option ${x === r.Status ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div class="field" style="margin:0 0 8px"><label>Note</label><input data-nt="${esc(r.ID)}" value="${esc(r.Note)}" placeholder="Name, purpose of visit…"></div>
+        <button class="btn sm p" data-sv="${esc(r.ID)}">Save</button>
+      </div></div>`).join('') || '<div class="card glass"><div class="help">No unrecognized faces in this date range.</div></div>'}
+  </div>`;
+  $('#ukGo').onclick = () => { S.unkView = { from: $('#ukF').value, to: $('#ukT').value || $('#ukF').value }; viewUnknown(); };
+  $('#main').onclick = async e => {
+    const b = e.target.closest('button[data-sv]'); if (!b) return;
+    const id = b.dataset.sv;
+    const st = $$('select[data-st]').find(x => x.dataset.st === id).value, nt = $$('input[data-nt]').find(x => x.dataset.nt === id).value;
+    b.disabled = true;
+    try { await api('updateUnknown', id, st, nt); toast('Saved'); viewUnknown(); } catch (err) { fail(err); b.disabled = false; }
   };
 }
