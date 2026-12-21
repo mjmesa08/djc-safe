@@ -1,5 +1,5 @@
 /* ======================================================================
-   DJC SmartGate — web app (GitHub Pages) → Apps Script JSON API
+   DJC HARAP — web app (GitHub Pages) → Apps Script JSON API
    ====================================================================== */
 const CFG = window.SG_CONFIG || {};
 const HUMAN_VER = '3.3.6';
