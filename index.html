@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DJC SmartGate</title>
+  <link rel="icon" href="assets/logo.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ===================== LOGIN (liquid glass) ===================== -->
+  <div id="login">
+    <div class="lg-card" id="lgCard">
+      <div class="lg-pane lg-brand">
+        <div class="lg-logo"><img src="assets/logo.png" alt=""><div>DJC SmartGate<small>LPCNSHS – Doña Josefa Campus</small></div></div>
+        <h1 id="lgHeadline">Every Josefian,<br>on time.</h1>
+        <p id="lgTag">Face recognition attendance at the school gate, with parent alerts and reports.</p>
+        <div class="chips">
+          <div class="chip"><b>Face ID</b>Gate scan</div>
+          <div class="chip"><b>Live</b>Late tracking</div>
+          <div class="chip"><b>Alerts</b>To parents</div>
+        </div>
+      </div>
+      <div class="lg-pane lg-form" id="lgForm">
+        <div class="loading" style="color:#5b6b4c">Loading…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== APP ===================== -->
+  <aside id="side" class="glass hidden"></aside>
+  <main id="main" class="hidden"></main>
+
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast hidden"></div>
+  <div id="tip" class="tip hidden"></div>
+
+  <script src="config.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="app.js"></script>
+</body>
+</html>
