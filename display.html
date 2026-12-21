@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DJC SmartGate — Display</title>
+<link rel="icon" href="assets/logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{--c:#5fd97a;--c2:rgba(95,217,122,.22);--ink:#eef5e6}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden}
+body{font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:var(--ink);background:#08120a;cursor:pointer;font-size:1.6vh}
+body::before{content:"";position:fixed;inset:-40px;background:url(assets/bg.jpg) center/cover;filter:blur(14px) brightness(.38) saturate(120%);z-index:-2}
+body::after{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(60vw 50vh at 75% 20%,var(--c2),transparent 70%),linear-gradient(180deg,rgba(6,14,6,.35),rgba(6,14,6,.7));transition:background .5s}
+.glass{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 30px 80px rgba(0,0,0,.35)}
+.wrap{height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr);padding:2.4vh 2.4vw;gap:2.4vh}
+header{display:flex;align-items:center;gap:1.4vw;padding:1.4vh 1.6vw;border-radius:2.4vh}
+header img{width:6.4vh;height:6.4vh;border-radius:50%;background:#fff;padding:.3vh}
+header .t{min-width:0}
+header .t b{display:block;font-size:min(2.5vh,1.7vw);letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .t small{font-size:1.5vh;opacity:.75}
+header .sp{flex:1}
+header .clk{text-align:right}
+header .clk .big{font-family:'JetBrains Mono',monospace;font-size:4.2vh;font-weight:700;line-height:1}
+header .clk small{font-size:1.5vh;opacity:.75}
+
+/* ---- result card ---- */
+.card{border-radius:3.6vh;padding:3vh;display:grid;grid-template-columns:auto minmax(0,1fr);gap:3vh 3vw;position:relative;overflow:hidden;min-height:0}
+.card.hidden,.idle.hidden{display:none}
+.photo{height:100%;max-height:100%;aspect-ratio:3/4;max-width:44vw;border-radius:3vh;overflow:hidden;background:rgba(255,255,255,.1);border:.5vh solid var(--c);box-shadow:0 0 0 1vh var(--c2),0 20px 60px rgba(0,0,0,.4);display:grid;place-items:center;font-size:min(18vh,12vw);font-weight:800;color:rgba(255,255,255,.85);min-height:0}
+.photo img{width:100%;height:100%;object-fit:cover;display:block}
+.right{display:flex;flex-direction:column;justify-content:center;gap:2.6vh;min-width:0;min-height:0;overflow:hidden;padding-right:1vw}
+.stat{display:flex;align-items:center;gap:2vw;min-width:0}
+.circle{width:min(17vh,10vw);height:min(17vh,10vw);border-radius:50%;background:var(--c);display:grid;place-items:center;box-shadow:0 0 0 1.4vh var(--c2),0 0 8vh var(--c2);flex:none;animation:pop .55s cubic-bezier(.2,1.4,.4,1) both}
+.circle svg{width:58%;height:58%;stroke:#fff;stroke-width:3.2;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.circle svg path{stroke-dasharray:40;stroke-dashoffset:40;animation:draw .5s .25s forwards}
+@keyframes pop{from{transform:scale(.3);opacity:0}}
+@keyframes draw{to{stroke-dashoffset:0}}
+.pillwrap{min-width:0;flex:1}
+.pill{display:inline-block;max-width:100%;background:var(--c);color:#fff;font-weight:800;font-size:min(6.4vh,4.2vw);letter-spacing:.02em;padding:1.1vh 1.8vw;border-radius:2vh;text-shadow:0 2px 8px rgba(0,0,0,.25);box-shadow:0 10px 40px var(--c2);line-height:1.1}
+.sub{font-size:min(3.4vh,2.3vw);font-weight:700;margin-top:1.2vh;opacity:.95}
+.who{min-width:0}
+.name{font-size:min(10vh,6.2vw);font-weight:800;letter-spacing:-.03em;line-height:1.1;text-shadow:0 4px 30px rgba(0,0,0,.4);overflow-wrap:break-word;max-height:2.3em;overflow:hidden;padding-bottom:.05em}
+.lrn{margin-top:1.2vh;font-size:min(3.6vh,2.4vw);font-weight:600;opacity:.85}
+.lrn b{font-family:'JetBrains Mono',monospace;letter-spacing:.04em}
+.chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(22vh,15vw),1fr));gap:1.4vh}
+.chip{padding:1.3vh 1.4vw;border-radius:1.8vh;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);min-width:0}
+.chip small{display:block;font-size:min(1.6vh,1.1vw);opacity:.7;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.chip b{display:block;font-size:min(3.6vh,2.4vw);overflow-wrap:anywhere;line-height:1.15}
+.bar{position:absolute;left:0;bottom:0;height:.8vh;background:var(--c);animation:bar linear forwards}
+@keyframes bar{from{width:100%}to{width:0}}
+.card.in{animation:cardIn .5s cubic-bezier(.2,.9,.3,1.1)}
+@keyframes cardIn{from{opacity:0;transform:translateY(3vh) scale(.98)}}
+@media (max-aspect-ratio:1/1){.card{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}.photo{height:100%;justify-self:center}.circle{width:12vh;height:12vh}}
+
+/* ---- idle ---- */
+.idle{border-radius:4vh;display:grid;place-items:center;text-align:center;padding:4vh;min-height:0;overflow:hidden}
+.idle img{width:min(24vh,20vw);height:min(24vh,20vw);border-radius:50%;background:#fff;padding:.6vh;box-shadow:0 0 0 2vh rgba(196,240,77,.12),0 0 10vh rgba(196,240,77,.25);animation:breathe 3.5s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:0 0 0 3vh rgba(196,240,77,.06),0 0 14vh rgba(196,240,77,.35)}}
+.idle h1{font-size:min(7vh,5vw);margin:4vh 0 1vh;letter-spacing:-.03em}
+.idle p{font-size:min(3vh,2.2vw);margin:0;opacity:.8}
+.idle .info{display:flex;gap:1.4vh;justify-content:center;flex-wrap:wrap;margin-top:4vh}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="glass">
+    <img src="assets/logo.png" alt="">
+    <div class="t"><b id="school">Las Piñas City National Senior High School – Doña Josefa Campus</b><small id="app">DJC SmartGate · Gate Attendance</small><small id="hint"> · Click anywhere for full screen</small></div>
+    <div class="sp"></div>
+    <div class="clk"><div class="big" id="clock">--:--</div><small id="date"></small></div>
+  </header>
+
+  <section class="idle glass" id="idle">
+    <div>
+      <img src="assets/logo.png" alt="">
+      <h1>Humarap sa camera</h1>
+      <p>Please face the camera, one student at a time.</p>
+      <div class="info" id="idleInfo"></div>
+    </div>
+  </section>
+
+  <section class="card glass hidden" id="card">
+    <div class="photo" id="photo"></div>
+    <div class="right">
+      <div class="stat">
+        <div class="circle" id="circle"></div>
+        <div class="pillwrap"><div class="pill" id="pill">ACCESS GRANTED</div><div class="sub" id="sub"></div></div>
+      </div>
+      <div class="who"><div class="name" id="name"></div><div class="lrn" id="lrn"></div></div>
+      <div class="chips" id="chips"></div>
+    </div>
+    <div class="bar" id="bar"></div>
+  </section>
+</div>
+
+<script>
+const SHOW_MS = 8000;
+const $ = id => document.getElementById(id);
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ICON = {
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  out: '<svg viewBox="0 0 24 24"><path d="M14 5l7 7-7 7M21 12H4"/></svg>',
+  dup: '<svg viewBox="0 0 24 24"><path d="M12 7v5l3 3"/><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18" style="stroke-dasharray:60;stroke-dashoffset:0"/></svg>'
+};
+const THEME = {
+  ok:   ['#3fbf5c', 'rgba(63,191,92,.28)'],
+  late: ['#f0a020', 'rgba(240,160,32,.30)'],
+  out:  ['#3a8ee0', 'rgba(58,142,224,.30)'],
+  dup:  ['#7d8a78', 'rgba(160,170,150,.22)']
+};
+let info = {}, hideT;
+
+function setTheme(k) { const t = THEME[k]; document.documentElement.style.setProperty('--c', t[0]); document.documentElement.style.setProperty('--c2', t[1]); }
+function t12(hm) { if (!hm) return ''; const [h, m] = hm.split(':').map(Number); return (h % 12 || 12) + ':' + String(m).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); }
+
+function renderIdle() {
+  const sc = info.schedule, offs = info.officers || [];
+  const chips = [];
+  if (sc) chips.push(sc.classDay ? `<div class="chip"><small>Time in</small><b>${t12(sc.timeIn)}</b></div><div class="chip"><small>Time out</small><b>${t12(sc.timeOut)}</b></div>` : '<div class="chip"><small>Today</small><b>No class</b></div>');
+  if (offs.length) chips.push(`<div class="chip"><small>Officer of the Day</small><b>${esc(offs.map(o => o.name).join(', '))}</b></div>`);
+  $('idleInfo').innerHTML = chips.join('');
+}
+function showIdle() { $('card').classList.add('hidden'); $('idle').classList.remove('hidden'); setTheme('ok'); document.documentElement.style.setProperty('--c2', 'rgba(196,240,77,.16)'); }
+
+function showScan(m) {
+  const s = m.student || {};
+  const kind = m.action === 'DUP' ? 'dup' : m.action === 'OUT' ? 'out' : m.status === 'Late' ? 'late' : 'ok';
+  setTheme(kind);
+  const nm = s.displayName || s.name || '';
+  $('photo').innerHTML = m.photo ? `<img src="${esc(m.photo)}" alt="">` : esc(nm.split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]).join(''));
+  $('circle').innerHTML = kind === 'out' ? ICON.out : kind === 'dup' ? ICON.dup : ICON.check;
+  $('pill').textContent = kind === 'out' ? 'TIME OUT' : kind === 'dup' ? 'ALREADY RECORDED' : 'ACCESS GRANTED';
+  $('sub').textContent = kind === 'late' ? 'LATE · ' + (m.message || '').replace(/^LATE by /, '') + ' · ' + m.time
+    : kind === 'out' ? (m.status === 'Early Out' ? 'Early out · ' : 'Ingat sa pag-uwi! · ') + m.time
+    : kind === 'dup' ? m.message : (m.status === 'No Class' ? 'No class today · ' : 'ON TIME · ') + m.time;
+  const ne = $('name'); ne.textContent = nm; ne.style.fontSize = '';
+  requestAnimationFrame(() => { let f = parseFloat(getComputedStyle(ne).fontSize), k = 0;
+    while (ne.scrollHeight > ne.clientHeight + 6 && k++ < 30) { f *= 0.93; ne.style.fontSize = f + 'px'; } });
+  const chip = (l, v) => v ? `<div class="chip"><small>${l}</small><b>${esc(v)}</b></div>` : '';
+  $('chips').innerHTML = chip('Grade level', s.grade) + chip('Track', s.track) + chip('Cluster', s.cluster) + chip('Section', s.section);
+  $('lrn').innerHTML = 'LRN <b>' + esc(s.lrn) + '</b>';
+  const card = $('card');
+  $('idle').classList.add('hidden');
+  card.classList.remove('hidden', 'in'); void card.offsetWidth; card.classList.add('in');
+  const bar = $('bar'); bar.style.animation = 'none'; void bar.offsetWidth; bar.style.animation = `bar ${SHOW_MS}ms linear forwards`;
+  clearTimeout(hideT); hideT = setTimeout(showIdle, SHOW_MS);
+}
+
+// messages from the Gate Scanner tab (same browser)
+const ch = 'BroadcastChannel' in window ? new BroadcastChannel('sg-display') : null;
+if (ch) {
+  ch.onmessage = e => {
+    const m = e.data || {};
+    if (m.type === 'info') { info = m; if (m.schoolName) $('school').textContent = m.schoolName; renderIdle(); }
+    if (m.type === 'scan') showScan(m);
+  };
+  ch.postMessage({ type: 'hello' });
+}
+
+function tick() {
+  const d = new Date();
+  $('clock').textContent = d.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  $('date').textContent = d.toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+tick(); setInterval(tick, 1000);
+showIdle();
+
+document.body.addEventListener('click', () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => { });
+});
+document.addEventListener('fullscreenchange', () => $('hint').style.display = document.fullscreenElement ? 'none' : '');
+
+// demo: display.html?demo=1
+if (location.search.includes('demo')) {
+  const demo = [
+    { action: 'IN', status: 'On Time', message: 'ON TIME', time: '6:52 AM', student: { lrn: '136512140001', displayName: 'Maria Santos', grade: 'Grade 11', track: 'Academic', cluster: 'STEM', section: 'Rizal' } },
+    { action: 'IN', status: 'Late', message: 'LATE by 12 min', time: '7:12 AM', student: { lrn: '136512140002', displayName: 'Maria Concepcion Villanueva-Dela Cruz', grade: 'Grade 12', track: 'TechPro', cluster: 'ICT', section: 'Bonifacio' } }
+  ];
+  info = { schedule: { classDay: true, timeIn: '07:00', timeOut: '17:00' }, officers: [{ name: 'Gina Reyes' }] }; renderIdle();
+  const n = Number((location.search.match(/demo=(\d)/) || [])[1] || 0);
+  if (n) showScan(demo[n - 1]);
+}
+</script>
+</body>
+</html>

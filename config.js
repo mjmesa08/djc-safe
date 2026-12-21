@@ -5,5 +5,5 @@
 window.SG_CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbyqWk603fZJghNj08CcnYw7lKdqWm1yHF8B2undvfbnXeA3gYar2FMzxxaIkC02G59m/exec',
   CLIENT_ID: '742977788745-0huelentmcs50cr96vguvau56fi1md8t.apps.googleusercontent.com',
-  DOMAIN: 'deped.gov.ph'
+  DOMAINS: ['deped.gov.ph', 'depedlaspinas.ph']
 };
