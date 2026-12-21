@@ -1,4 +1,4 @@
-/* ===== DJC HARAP — site configuration =====
+/* ===== DJC SAFE — site configuration =====
  * 1) API_URL: the Apps Script Web App URL (ends with /exec)
  * 2) CLIENT_ID: the Google OAuth Web Client ID (same value as CLIENT_ID in Code.gs)
  */
