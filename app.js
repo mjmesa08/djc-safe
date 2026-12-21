@@ -281,10 +281,10 @@ async function getHuman() {
       filter: { enabled: true, equalization: true, flip: false },
       face: {
         enabled: true,
-        detector: { rotation: false, maxDetected: 4, minConfidence: 0.45, return: false },
+        detector: { rotation: false, maxDetected: 2, minConfidence: 0.5, return: false },
         mesh: { enabled: true }, iris: { enabled: false }, attention: { enabled: false },
         description: { enabled: true }, emotion: { enabled: false },
-        antispoof: { enabled: true }, liveness: { enabled: true }
+        antispoof: { enabled: true }, liveness: { enabled: false }
       },
       body: { enabled: false }, hand: { enabled: false }, object: { enabled: false },
       gesture: { enabled: false }, segmentation: { enabled: false }
@@ -430,7 +430,7 @@ function drawFace(ctx, W, box, color, lines, mirror) {
 }
 
 /* ============================ GATE SCANNER ============================ */
-const G = { running: false, stream: null, mode: 'AUTO', hits: {}, sent: {}, recent: [], count: 0, clockT: null, fps: 0, mirror: store.get('sg_mirror', true) };
+const G = { running: false, stream: null, mode: 'AUTO', hits: {}, hist: {}, sent: {}, recent: [], count: 0, clockT: null, fps: 0, mirror: store.get('sg_mirror', true) };
 
 function viewGate() {
   if (S.me.role === 'Officer' && !S.boot.isOfficerToday) {
@@ -552,71 +552,99 @@ async function loopGate() {
     const W = v.videoWidth, H = v.videoHeight;
     if (c.width !== W) { c.width = W; c.height = H; }
     const ctx = c.getContext('2d'); ctx.clearRect(0, 0, W, H);
-    const seen = {};
-    (res.face || []).forEach(f => handleFace(f, ctx, W, seen));
-    Object.keys(G.hits).forEach(k => { if (!seen[k]) delete G.hits[k]; });
-    if (!seen.__unknown) G.unk = 0;
+    (res.face || []).forEach(f => handleFace(f, ctx, W));
     const now = performance.now(); G.fps = G.fps * .9 + (1000 / (now - last)) * .1; last = now;
     if ($('#gStatus')) $('#gStatus').textContent = 'Scanning · ' + G.fps.toFixed(0) + ' fps';
     await sleep(0);
   }
 }
 
-function handleFace(f, ctx, W, seen) {
+/* Recent-frame windows: a decision needs N agreeing frames within a short time,
+   so one bad frame no longer resets the count (faster lock-on). */
+function hit(key, ms) {
+  const now = performance.now();
+  const h = (G.hist[key] = (G.hist[key] || []).filter(t => now - t < ms));
+  h.push(now);
+  return h.length;
+}
+function handleFace(f, ctx, W) {
   const cfg = DB.cfg, mir = G.mirror;
   if (f.box[2] < W * 0.07) { drawFace(ctx, W, f.box, '#9aa391', ['Lumapit pa (come closer)'], mir); return; }
-  if (cfg.antispoof && typeof f.real === 'number' && f.real < cfg.antispoofMin) { drawFace(ctx, W, f.box, '#ff6b5e', ['Not a live face'], mir); return; }
+  if (cfg.antispoof && typeof f.real === 'number' && f.real < cfg.antispoofMin) {
+    drawFace(ctx, W, f.box, '#ff6b5e', ['Not a live face', 'Photo / screen suspected'], mir);
+    if (cfg.recordUnknown && hit('__spoof', 3000) >= 10 && f.box[2] >= W * 0.09) submitUnknown(f, null, 'Not a live face (photo/screen suspected)');
+    return;
+  }
   if (!f.embedding || !f.embedding.length) return;
   const m = identify(f.embedding);
   if (!isMatch(m)) {
-    seen.__unknown = 1;
-    G.unk = (G.unk || 0) + 1;
     drawFace(ctx, W, f.box, '#ff6b5e', ['UNRECOGNIZED FACE', 'Not enrolled in the system'], mir);
-    if (cfg.recordUnknown && G.unk >= Math.max(6, cfg.confirmFrames * 2) && f.box[2] >= W * 0.1) submitUnknown(f, m);
+    if (cfg.recordUnknown && hit('__unk', 2500) >= 5 && f.box[2] >= W * 0.09) submitUnknown(f, m, '');
     return;
   }
   const s = DB.students[m.lrn] || { n: m.lrn, g: '', c: '', s: '' };
-  seen[m.lrn] = 1;
-  G.hits[m.lrn] = (G.hits[m.lrn] || 0) + 1;
   const sentAt = G.sent[m.lrn];
   const cooling = sentAt && (Date.now() - sentAt < Math.max(1, cfg.cooldownMinutes) * 60000);
   drawFace(ctx, W, f.box, cooling ? '#6cb6ff' : '#c4f04d', [s.n, 'LRN ' + m.lrn + ' · ' + Math.round(m.sim * 100) + '%', [s.g, s.t, s.c, s.s].filter(Boolean).join(' / ') + (cooling ? '  ✓ recorded' : '')], mir);
-  if (!cooling && G.hits[m.lrn] >= Math.max(1, cfg.confirmFrames)) submitScan(m.lrn, m.sim, s);
+  if (!cooling && hit(m.lrn, 1500) >= Math.max(1, cfg.confirmFrames)) submitScan(m.lrn, m.sim, s, f);
 }
-/** Records a face that is not enrolled (visitor or student not yet enrolled). */
-async function submitUnknown(f, m) {
-  G.unk = 0;
+
+/** Records a face that is not enrolled (visitor, student not yet enrolled, or a photo/screen). */
+async function submitUnknown(f, m, note) {
+  G.hist.__unk = []; G.hist.__spoof = [];
   if (G.unkBusy) return;
   const now = Date.now(), cd = Math.max(1, DB.cfg.unknownCooldownMinutes || 10) * 60000;
   G.unkSeen = (G.unkSeen || []).filter(x => now - x.t < cd);
-  // the same unrecognized person standing in front of the camera is recorded only once
-  if (G.unkSeen.some(x => human.match.similarity(f.embedding, x.e) >= DB.cfg.matchThreshold - 0.05)) return;
+  // the same unrecognized person standing in front of the camera is recorded only once per cooldown
+  if (f.embedding && f.embedding.length && G.unkSeen.some(x => x.e && human.match.similarity(f.embedding, x.e) >= DB.cfg.matchThreshold - 0.05)) return;
+  if (!f.embedding && G.unkSeen.some(x => !x.e && now - x.t < 60000)) return;
   G.unkBusy = true;
-  G.unkSeen.push({ t: now, e: Array.from(f.embedding) });
-  const photo = thumb($('#gVideo'), f.box, 200, G.mirror);
+  G.unkSeen.push({ t: now, e: f.embedding && f.embedding.length ? Array.from(f.embedding) : null });
+  const photo = thumb($('#gVideo'), f.box, 220, G.mirror);
+  const clock = new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
   beep('err');
-  showResult({ cls: 'unk', meta: 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recording…' }, 'Unknown person', photo);
-  sendDisplay({ type: 'unknown', photo, time: new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }) });
+  showResult({ cls: 'unk', meta: note || 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recording…' }, 'Unknown person', photo);
+  sendDisplay({ type: 'unknown', photo, time: clock, note });
+  const rec = { photo, best: m ? Math.round(m.sim * 1000) / 1000 : '', lrn: m ? m.lrn : '', device: (CAM.active && CAM.active.label || 'Gate').slice(0, 40), note: note || '' };
   try {
-    const r = await api('logUnknown', photo, m ? Math.round(m.sim * 1000) / 1000 : '', m ? m.lrn : '', (CAM.active && CAM.active.label || 'Gate').slice(0, 40));
-    showResult({ cls: 'unk', meta: 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recorded ' + t12(r.time) + ' · see “Unrecognized”' }, 'Unknown person', photo);
-    G.recent.unshift({ name: 'Unrecognized person', sec: '', time: t12(r.time), action: 'LOG', status: 'Unrecognized' });
-    G.recent = G.recent.slice(0, 12); renderRecent();
+    const r = await api('logUnknown', rec.photo, rec.best, rec.lrn, rec.device, rec.note);
+    showResult({ cls: 'unk', meta: note || 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recorded ' + t12(r.time) + ' · see “Unrecognized”' }, 'Unknown person', photo);
+    S.unkToday = (S.unkToday || 0) + 1; renderSide();
   } catch (e) {
-    showResult({ cls: 'unk', meta: 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Not saved: ' + e.message }, 'Unknown person', photo);
-  } finally { G.unkBusy = false; }
+    queueUnknown(rec);
+    showResult({ cls: 'unk', meta: note || 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Saved on this computer; will upload when online.' }, 'Unknown person', photo);
+  } finally {
+    G.unkBusy = false;
+    G.recent.unshift({ name: 'Unrecognized person', sec: note ? 'Photo/screen suspected' : '', time: clock, action: 'LOG', status: 'Unrecognized' });
+    G.recent = G.recent.slice(0, 12); renderRecent();
+  }
 }
+/* Offline safety: unrecognized records that failed to upload are kept and retried. */
+function queueUnknown(rec) { const q = store.get('sg_unk_q', []); q.push(Object.assign({ at: Date.now() }, rec)); store.set('sg_unk_q', q.slice(-50)); }
+async function flushUnknown() {
+  const q = store.get('sg_unk_q', []); if (!q.length || !S.sess) return;
+  const left = [];
+  for (const r of q) { try { await api('logUnknown', r.photo, r.best, r.lrn, r.device, (r.note ? r.note + ' · ' : '') + 'uploaded late, seen ' + new Date(r.at).toLocaleString('en-PH')); } catch (e) { left.push(r); } }
+  store.set('sg_unk_q', left);
+}
+setInterval(flushUnknown, 30000);
 
-async function submitScan(lrn, sim, s) {
-  G.sent[lrn] = Date.now();
-  showResult({ cls: '', meta: 'LRN ' + esc(lrn) + '<br>' + esc([s.g, s.t, s.c, s.s].filter(Boolean).join(' / ')), st: 'Saving…', tm: '' }, s.n);
+async function submitScan(lrn, sim, s, f) {
+  G.sent[lrn] = Date.now(); G.hist[lrn] = [];
+  const live = f ? thumb($('#gVideo'), f.box, 240, G.mirror) : '';
+  const cls4 = [s.g, s.t, s.c, s.s];
+  const id = 'scan' + Date.now();
+  // show the student right away; the server result (time in/late) follows a moment later
+  const pre = { lrn, name: s.n, displayName: s.n, grade: s.g, track: s.t, cluster: s.c, section: s.s };
+  sendDisplay({ type: 'scan', id, pending: true, action: 'IN', status: '', message: 'Recording…', time: new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }), student: pre, live });
+  showResult({ cls: 'ok', meta: 'LRN ' + esc(lrn) + '<br>' + esc(cls4.filter(Boolean).join(' / ')), st: 'Recording…', tm: '' }, s.n, live);
   try {
     const r = await api('recordScan', lrn, G.mode, Math.round(sim * 1000) / 1000, (CAM.active && CAM.active.label || 'Gate').slice(0, 40));
     const cls = r.action === 'DUP' ? 'dup' : r.action === 'OUT' ? 'out' : r.status === 'Late' ? 'late' : 'ok';
     beep(r.action === 'DUP' ? 'dup' : r.status === 'Late' ? 'late' : 'ok');
-    sendDisplay({ type: 'scan', cls, action: r.action, status: r.status, message: r.message, time: t12(r.time), student: r.student, photo: r.photo });
+    sendDisplay({ type: 'scan', id, cls, action: r.action, status: r.status, message: r.message, time: t12(r.time), student: r.student, photo: r.photo, live });
     showResult({ cls, meta: 'LRN ' + esc(r.student.lrn) + '<br>' + esc([r.student.grade, r.student.track, r.student.cluster, r.student.section].filter(Boolean).join(' / ')),
-      st: (r.action === 'OUT' ? 'TIME OUT · ' : r.action === 'IN' ? 'TIME IN · ' : '') + r.message, tm: t12(r.time) }, r.student.name, r.photo);
+      st: (r.action === 'OUT' ? 'TIME OUT · ' : r.action === 'IN' ? 'TIME IN · ' : '') + r.message, tm: t12(r.time) }, r.student.name, live || r.photo);
     if (r.action !== 'DUP') {
       G.count++;
       G.recent.unshift({ name: r.student.name, sec: [r.student.grade, r.student.section].filter(Boolean).join(' '), time: t12(r.time), action: r.action, status: r.status });
@@ -624,9 +652,11 @@ async function submitScan(lrn, sim, s) {
     }
   } catch (e) {
     delete G.sent[lrn]; beep('err');
-    showResult({ cls: 'dup', meta: 'LRN ' + esc(lrn), st: 'NOT SAVED', tm: e.message }, s.n);
+    sendDisplay({ type: 'scan', id, action: 'DUP', status: '', message: 'Not saved — please scan again', time: '', student: pre, live });
+    showResult({ cls: 'dup', meta: 'LRN ' + esc(lrn), st: 'NOT SAVED', tm: e.message }, s.n, live);
   }
 }
+
 function showResult(o, name, photo) {
   const el = $('#gResult'); if (!el) return;
   el.className = 'result glass ' + (o.cls || '');
@@ -1137,8 +1167,20 @@ function renderSettings(d) {
 
 /* ============================ 2nd MONITOR DISPLAY ============================ */
 const DISP = { ch: ('BroadcastChannel' in window) ? new BroadcastChannel('sg-display') : null, win: null };
-function sendDisplay(msg) { try { if (DISP.ch) DISP.ch.postMessage(msg); } catch (e) { } }
-if (DISP.ch) DISP.ch.onmessage = e => { if (e.data && e.data.type === 'hello') sendDisplay(displayInfo()); };
+/* Sends to the 2nd-monitor window through 3 routes, so it works however the window was opened
+   (Display button, new tab, or typed URL) as long as it is the same browser. */
+function sendDisplay(msg) {
+  msg = Object.assign({ id: msg.type + Date.now() + Math.random() }, msg);
+  try { if (DISP.ch) DISP.ch.postMessage(msg); } catch (e) { }
+  try { if (DISP.win && !DISP.win.closed) DISP.win.postMessage(msg, location.origin); } catch (e) { }
+  if (msg.type !== 'hb') { try { localStorage.setItem('sg_disp_msg', JSON.stringify(msg)); } catch (e) { /* photo too large for storage: other routes still work */ } }
+}
+function attachLive() {
+  try { if (DISP.win && !DISP.win.closed && DISP.win.attachStream) DISP.win.attachStream(G.running ? G.stream : null); } catch (e) { }
+}
+setInterval(() => { if (S.view === 'gate') { sendDisplay({ type: 'hb', running: G.running }); attachLive(); } }, 2000);
+if (DISP.ch) DISP.ch.onmessage = e => { if (e.data && e.data.type === 'hello') { sendDisplay(displayInfo()); attachLive(); } };
+window.addEventListener('message', e => { if (e.origin === location.origin && e.data && e.data.type === 'hello') { sendDisplay(displayInfo()); attachLive(); } });
 function displayInfo() {
   return { type: 'info', schoolName: S.boot && S.boot.schoolName, appName: S.boot && S.boot.appName,
     schedule: DB && DB.schedule, officers: (S.boot && S.boot.officersToday) || [] };
@@ -1155,7 +1197,7 @@ async function openDisplay() {
   } catch (e) { /* permission denied: open normally */ }
   DISP.win = window.open('display.html', 'sgDisplay', feat);
   if (!DISP.win) return toast('Pop-up blocked. Allow pop-ups for this site, then press Display again.', true);
-  setTimeout(() => sendDisplay(displayInfo()), 1200);
+  setTimeout(() => { sendDisplay(displayInfo()); attachLive(); }, 1200);
   toast('Display opened. Drag it to the 2nd monitor if needed, then click it once for full screen.');
 }
 

@@ -54,6 +54,19 @@ header .clk small{font-size:1.5vh;opacity:.75}
 @keyframes cardIn{from{opacity:0;transform:translateY(3vh) scale(.98)}}
 @media (max-aspect-ratio:1/1){.card{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}.photo{height:100%;justify-self:center}.circle{width:12vh;height:12vh}}
 
+/* ---- photo inset, live camera, connection ---- */
+.photo{position:relative}
+.inset{position:absolute;right:1.4vh;bottom:1.4vh;width:28%;aspect-ratio:1;border-radius:1.6vh;overflow:hidden;border:.4vh solid #fff;box-shadow:0 6px 20px rgba(0,0,0,.5);background:#222}
+.inset img{width:100%;height:100%;object-fit:cover}
+.inset small{position:absolute;left:0;right:0;bottom:0;font-size:1.1vh;font-weight:800;text-align:center;background:rgba(0,0,0,.6);padding:.3vh 0;letter-spacing:.05em}
+.conn{display:flex;align-items:center;gap:.6vw;font-size:1.5vh;font-weight:700;opacity:.85;margin-right:1.4vw;white-space:nowrap}
+.conn i{width:1.1vh;height:1.1vh;border-radius:50%;background:#888;display:inline-block}
+.conn.on i{background:#5fd97a;box-shadow:0 0 0 .5vh rgba(95,217,122,.25)}
+.idle-live{position:relative;width:min(100%,calc((100vh - 26vh) * 16 / 9));aspect-ratio:16/9;border-radius:3vh;overflow:hidden;background:#000;margin:0 auto;border:.4vh solid rgba(196,240,77,.5)}
+.idle-live video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.idle-live .cap{position:absolute;left:0;right:0;bottom:0;padding:2vh;text-align:center;background:linear-gradient(transparent,rgba(0,0,0,.75));font-size:min(5vh,3.6vw);font-weight:800}
+.idle-live .cap small{display:block;font-size:min(2.2vh,1.6vw);font-weight:600;opacity:.85}
+
 /* ---- idle ---- */
 .idle{border-radius:4vh;display:grid;place-items:center;text-align:center;padding:4vh;min-height:0;overflow:hidden}
 .idle img{width:min(24vh,20vw);height:min(24vh,20vw);border-radius:50%;background:#fff;padding:.6vh;box-shadow:0 0 0 2vh rgba(196,240,77,.12),0 0 10vh rgba(196,240,77,.25);animation:breathe 3.5s ease-in-out infinite}
@@ -69,11 +82,13 @@ header .clk small{font-size:1.5vh;opacity:.75}
     <img src="assets/logo.png" alt="">
     <div class="t"><b id="school">Las Piñas City National Senior High School – Doña Josefa Campus</b><small id="app">DJC SAFE · Gate Attendance</small><small id="hint"> · Click anywhere for full screen</small></div>
     <div class="sp"></div>
+    <div class="conn" id="conn"><i></i><span>Waiting for Gate Scanner</span></div>
     <div class="clk"><div class="big" id="clock">--:--</div><small id="date"></small></div>
   </header>
 
   <section class="idle glass" id="idle">
-    <div>
+    <div class="idle-live" id="idleLive" style="display:none"><video id="liveV" autoplay muted playsinline></video><div class="cap">Humarap sa camera<small>Please face the camera, one student at a time.</small></div></div>
+    <div id="idleStatic">
       <img src="assets/logo.png" alt="">
       <h1>Humarap sa camera</h1>
       <p>Please face the camera, one student at a time.</p>
@@ -126,15 +141,20 @@ function renderIdle() {
 }
 function showIdle() { $('card').classList.add('hidden'); $('idle').classList.remove('hidden'); setTheme('ok'); document.documentElement.style.setProperty('--c2', 'rgba(196,240,77,.16)'); }
 
+let lastId = '', hbT = 0;
 function showScan(m) {
   const s = m.student || {};
+  const sameCard = m.id && m.id === lastId && !$('card').classList.contains('hidden');
+  lastId = m.id || '';
   const kind = m.action === 'DUP' ? 'dup' : m.action === 'OUT' ? 'out' : m.status === 'Late' ? 'late' : 'ok';
   setTheme(kind);
   const nm = s.displayName || s.name || '';
-  $('photo').innerHTML = m.photo ? `<img src="${esc(m.photo)}" alt="">` : esc(nm.split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]).join(''));
+  const main = m.live || m.photo;
+  $('photo').innerHTML = (main ? `<img src="${esc(main)}" alt="">` : esc(nm.split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]).join(''))) +
+    (m.live && m.photo ? `<div class="inset"><img src="${esc(m.photo)}" alt=""><small>ENROLLED</small></div>` : '');
   $('circle').innerHTML = kind === 'out' ? ICON.out : kind === 'dup' ? ICON.dup : ICON.check;
   $('pill').textContent = kind === 'out' ? 'TIME OUT' : kind === 'dup' ? 'ALREADY RECORDED' : 'ACCESS GRANTED';
-  $('sub').textContent = kind === 'late' ? 'LATE · ' + (m.message || '').replace(/^LATE by /, '') + ' · ' + m.time
+  $('sub').textContent = m.pending ? 'Recording… · ' + (m.time || '') : kind === 'late' ? 'LATE · ' + (m.message || '').replace(/^LATE by /, '') + ' · ' + m.time
     : kind === 'out' ? (m.status === 'Early Out' ? 'Early out · ' : 'Ingat sa pag-uwi! · ') + m.time
     : kind === 'dup' ? m.message : (m.status === 'No Class' ? 'No class today · ' : 'ON TIME · ') + m.time;
   const ne = $('name'); ne.textContent = nm; ne.style.fontSize = '';
@@ -145,7 +165,7 @@ function showScan(m) {
   $('lrn').innerHTML = 'LRN <b>' + esc(s.lrn) + '</b>';
   const card = $('card');
   $('idle').classList.add('hidden');
-  card.classList.remove('hidden', 'in'); void card.offsetWidth; card.classList.add('in');
+  if (!sameCard) { card.classList.remove('hidden', 'in'); void card.offsetWidth; card.classList.add('in'); }
   const bar = $('bar'); bar.style.animation = 'none'; void bar.offsetWidth; bar.style.animation = `bar ${SHOW_MS}ms linear forwards`;
   clearTimeout(hideT); hideT = setTimeout(showIdle, SHOW_MS);
 }
@@ -155,7 +175,8 @@ function showUnknown(m) {
   $('photo').innerHTML = m.photo ? `<img src="${esc(m.photo)}" alt="">` : '?';
   $('circle').innerHTML = ICON.x;
   $('pill').textContent = 'NOT RECOGNIZED';
-  $('sub').textContent = 'Not enrolled · ' + (m.time || '');
+  $('sub').textContent = (m.note ? 'Photo / screen suspected · ' : 'Not enrolled · ') + (m.time || '') + ' · Recorded';
+  lastId = m.id || '';
   const ne = $('name'); ne.style.fontSize = ''; ne.textContent = 'Please see the guard';
   $('lrn').textContent = 'Lumapit po sa guard para sa pag-verify.';
   $('chips').innerHTML = '';
@@ -166,17 +187,39 @@ function showUnknown(m) {
   clearTimeout(hideT); hideT = setTimeout(showIdle, SHOW_MS);
 }
 
-// messages from the Gate Scanner tab (same browser)
-const ch = 'BroadcastChannel' in window ? new BroadcastChannel('sg-display') : null;
-if (ch) {
-  ch.onmessage = e => {
-    const m = e.data || {};
-    if (m.type === 'info') { info = m; if (m.schoolName) $('school').textContent = m.schoolName; renderIdle(); }
-    if (m.type === 'scan') showScan(m);
-    if (m.type === 'unknown') showUnknown(m);
-  };
-  ch.postMessage({ type: 'hello' });
+// messages from the Gate Scanner (same browser): BroadcastChannel, window.postMessage and storage events
+const seenIds = {};
+function onMsg(m) {
+  if (!m || !m.type) return;
+  if (m.type === 'hb') { hbT = Date.now(); setConn(); return; }
+  hbT = Date.now(); setConn();
+  const key = m.id ? m.id + (m.pending ? 'p' : '') : '';
+  if (key) { if (seenIds[key]) return; seenIds[key] = 1; }
+  if (m.type === 'info') { info = m; if (m.schoolName) $('school').textContent = m.schoolName; renderIdle(); }
+  if (m.type === 'scan') showScan(m);
+  if (m.type === 'unknown') showUnknown(m);
 }
+const ch = 'BroadcastChannel' in window ? new BroadcastChannel('sg-display') : null;
+if (ch) ch.onmessage = e => onMsg(e.data);
+window.addEventListener('message', e => { if (e.origin === location.origin) onMsg(e.data); });
+window.addEventListener('storage', e => { if (e.key === 'sg_disp_msg' && e.newValue) { try { onMsg(JSON.parse(e.newValue)); } catch (x) { } } });
+function hello() { const m = { type: 'hello' }; if (ch) ch.postMessage(m); try { if (window.opener) window.opener.postMessage(m, location.origin); } catch (e) { } }
+hello(); setInterval(() => { if (Date.now() - hbT > 6000) hello(); setConn(); }, 3000);
+function setConn() {
+  const on = Date.now() - hbT < 6000;
+  $('conn').classList.toggle('on', on);
+  $('conn').querySelector('span').textContent = on ? 'Scanner connected' : 'Waiting for Gate Scanner';
+}
+/* Called by the Gate Scanner window to show its live camera here while idle. */
+window.attachStream = stream => {
+  const v = $('liveV');
+  try {
+    if (stream && v.srcObject !== stream) { v.srcObject = stream; v.play().catch(() => { }); }
+    if (!stream) v.srcObject = null;
+  } catch (e) { stream = null; }
+  $('idleLive').style.display = stream ? '' : 'none';
+  $('idleStatic').style.display = stream ? 'none' : '';
+};
 
 function tick() {
   const d = new Date();
