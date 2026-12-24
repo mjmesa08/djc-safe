@@ -87,11 +87,11 @@ header .clk small{font-size:1.5vh;opacity:.75}
   </header>
 
   <section class="idle glass" id="idle">
-    <div class="idle-live" id="idleLive" style="display:none"><video id="liveV" autoplay muted playsinline></video><div class="cap">Humarap sa camera<small>Please face the camera, one student at a time.</small></div></div>
+    <div class="idle-live" id="idleLive" style="display:none"><video id="liveV" autoplay muted playsinline></video><div class="cap">Please face the camera<small>One student at a time.</small></div></div>
     <div id="idleStatic">
       <img src="assets/logo.png" alt="">
-      <h1>Humarap sa camera</h1>
-      <p>Please face the camera, one student at a time.</p>
+      <h1>Please face the camera</h1>
+      <p>One student at a time.</p>
       <div class="info" id="idleInfo"></div>
     </div>
   </section>
@@ -155,7 +155,7 @@ function showScan(m) {
   $('circle').innerHTML = kind === 'out' ? ICON.out : kind === 'dup' ? ICON.dup : ICON.check;
   $('pill').textContent = kind === 'out' ? 'TIME OUT' : kind === 'dup' ? 'ALREADY RECORDED' : 'ACCESS GRANTED';
   $('sub').textContent = m.pending ? 'Recording… · ' + (m.time || '') : kind === 'late' ? 'LATE · ' + (m.message || '').replace(/^LATE by /, '') + ' · ' + m.time
-    : kind === 'out' ? (m.status === 'Early Out' ? 'Early out · ' : 'Ingat sa pag-uwi! · ') + m.time
+    : kind === 'out' ? (m.status === 'Early Out' ? 'Early out · ' : 'Take care on your way home! · ') + m.time
     : kind === 'dup' ? m.message : (m.status === 'No Class' ? 'No class today · ' : 'ON TIME · ') + m.time;
   const ne = $('name'); ne.textContent = nm; ne.style.fontSize = '';
   requestAnimationFrame(() => { let f = parseFloat(getComputedStyle(ne).fontSize), k = 0;
@@ -176,10 +176,10 @@ function showUnknown(m) {
   $('photo').innerHTML = m.photo ? `<img src="${esc(m.photo)}" alt="">` : '?';
   $('circle').innerHTML = p ? ICON.check : ICON.x;
   $('pill').textContent = p ? p.st.toUpperCase() : m.note ? 'NOT RECOGNIZED' : 'NOT REGISTERED YET';
-  $('sub').textContent = (m.note ? 'Photo / screen suspected · ' : p ? '' : 'Wala pa sa listahan · ') + (m.time || '') + ' · Recorded';
+  $('sub').textContent = (m.note ? 'Photo / screen suspected · ' : p ? '' : 'Not in the student list · ') + (m.time || '') + ' · Recorded';
   lastId = m.id || '';
   const ne = $('name'); ne.style.fontSize = ''; ne.textContent = p ? p.n : 'Please see the guard';
-  $('lrn').textContent = p ? 'Welcome po!' : 'Lumapit po sa guard para sa pag-verify.';
+  $('lrn').textContent = p ? 'Welcome!' : 'Please go to the guard for verification.';
   $('chips').innerHTML = '';
   const card = $('card');
   $('idle').classList.add('hidden');

@@ -290,7 +290,7 @@ async function getHuman() {
       gesture: { enabled: false }, segmentation: { enabled: false }
     });
     // never wait forever: the warm-up is optional, and a stuck load can be started again
-    await Promise.race([h.load(), sleep(40000).then(() => { throw new Error('Hindi natapos ang pag-load ng face engine. I-refresh ang page (Ctrl+Shift+R), tapos Start ulit.'); })]);
+    await Promise.race([h.load(), sleep(40000).then(() => { throw new Error('The face engine did not finish loading. Refresh the page (Ctrl+Shift+R), then press Start again.'); })]);
     await Promise.race([h.warmup().catch(() => null), sleep(6000)]);
     human = h; return h;
   })();
@@ -298,7 +298,7 @@ async function getHuman() {
 }
 
 function localToday() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
-const modelProgress = p => { const el = $('#modelP') || $('#eSay'); if (el) el.textContent = 'Dina-download ang face model… ' + p + '% (isang beses lang sa computer na ito)'; };
+const modelProgress = p => { const el = $('#modelP') || $('#eSay'); if (el) el.textContent = 'Downloading the face model… ' + p + '% (only once on this computer)'; };
 function encEmb(arr) {
   let mx = 0; for (const v of arr) mx = Math.max(mx, Math.abs(v));
   const s = (mx || 1) / 127, b = new Int8Array(arr.length);
@@ -314,7 +314,7 @@ function decEmb(e, s) {
 let DB = null;
 async function loadDB() {
   const d = await api('getScannerData');
-  if (d.model !== FACE.MODEL) throw new Error('Luma pa ang server. I-paste ang bagong Code.gs sa Apps Script, tapos Deploy → New version.');
+  if (d.model !== FACE.MODEL) throw new Error('The server is an old version. Paste the new Code.gs in Apps Script, then Deploy → New version.');
   const by = {};
   d.faces.forEach(f => (by[f.l] = by[f.l] || []).push(decEmb(f.e, f.s)));
   DB = { students: d.students, cfg: d.config, schedule: d.schedule, today: d.today, lrns: Object.keys(by), count: d.faces.length,
@@ -518,7 +518,7 @@ async function startGate() {
   const st = $('#gStatus');
   try {
     st.textContent = 'Loading face engine…';
-    $('#gIdle').innerHTML = `<div><div class="spin"></div><b>Loading face recognition…</b><div class="help" style="color:#cfdcc0"><span id="modelP">Sandali lang…</span></div></div>`;
+    $('#gIdle').innerHTML = `<div><div class="spin"></div><b>Loading face recognition…</b><div class="help" style="color:#cfdcc0"><span id="modelP">Please wait…</span></div></div>`;
     await Promise.all([getHuman(), FACE.load(modelProgress), DB && DB.today === localToday() ? null : loadDB()]);
     gInfo();
     st.textContent = 'Opening camera…';
@@ -644,7 +644,7 @@ function hit(key, ms) {
 /** Returns [color, lines] for the box, and records the person when the decision is sure. */
 async function handleFace(f, src, used) {
   const cfg = DB.cfg, W = src.width;
-  if (f.box[2] < W * 0.07) return ['#9aa391', ['Lumapit pa (come closer)']];
+  if (f.box[2] < W * 0.07) return ['#9aa391', ['Come closer']];
   if (cfg.antispoof && typeof f.real === 'number' && f.real < cfg.antispoofMin) {
     if (cfg.recordUnknown && hit('__spoof', 3000) >= 10 && f.box[2] >= W * 0.09) { G.hist.__spoof = []; submitUnknown(f, src, null, 'Not a live face (photo/screen suspected)'); }
     return ['#ff6b5e', ['Not a live face', 'Photo / screen suspected']];
@@ -656,18 +656,18 @@ async function handleFace(f, src, used) {
     if (emb) { t.checked = performance.now(); vote(t, emb, f, W); }
   }
   const o = t.out;
-  if (!o) return ['#ffb547', t.twin ? ['May kamukhang student', 'Tawagin ang officer para i-check'] : ['Kinikilala…', 'Tumingin sa camera']];
+  if (!o) return ['#ffb547', t.twin ? ['Looks like more than one student', 'Call the officer to check'] : ['Recognizing…', 'Look at the camera']];
   if (o.k === '?') {
     if (cfg.recordUnknown && !o.sent) o.sent = submitUnknown(f, src, o, '');
     const p = o.person, named = p && p.n;
-    if (named && (p.st === 'Visitor' || p.st === 'Staff')) return ['#8e7bff', [p.n, p.st.toUpperCase() + ' · ' + p.id, 'Hindi student']];
-    return ['#ff6b5e', ['NOT REGISTERED YET', named ? p.n : p && p.id ? p.id + ' · nakita na ng ' + p.v + ' beses' : 'Wala pa sa listahan ng students']];
+    if (named && (p.st === 'Visitor' || p.st === 'Staff')) return ['#8e7bff', [p.n, p.st.toUpperCase() + ' · ' + p.id, 'Not a student']];
+    return ['#ff6b5e', ['NOT REGISTERED YET', named ? p.n : p && p.id ? p.id + ' · seen ' + p.v + (p.v === 1 ? ' time' : ' times') : 'Not in the student list']];
   }
   const s = DB.students[o.k] || { n: o.k, g: '', c: '', s: '' }, need = needScan(o.k);
   if (need && !(G.wait[o.k] > Date.now())) submitScan(o.k, o.sim, s, f, src);
   const d = DB.done[o.k];
   return [need ? '#c4f04d' : '#6cb6ff', [s.n, 'LRN ' + o.k + ' · ' + Math.round(o.sim * 100) + '%', [s.g, s.t, s.c, s.s].filter(Boolean).join(' / '),
-    need || !d ? '' : d[1] ? '✓ Naka-time out na ' + t12(d[1]) : '✓ Naka-time in na ' + t12(d[0])]];
+    need || !d ? '' : d[1] ? '✓ Timed out ' + t12(d[1]) : '✓ Timed in ' + t12(d[0])]];
 }
 
 /** Records a person who is not enrolled (visitor, student not yet enrolled, or a photo/screen). Returns false to try again later. */
@@ -683,7 +683,7 @@ function submitUnknown(f, src, o, note) {
   const photo = thumb(src, f.box, 220, G.mirror);
   const clock = new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
   const name = p && p.n ? p.n : 'Unknown person', enc = o ? encEmb(o.emb) : null;
-  const show = tm => showResult({ cls: known ? 'out' : 'unk', meta: esc(note || (known ? 'Kilalang bisita / staff. Hindi student.' : 'Wala pa sa listahan ng students.')), st: known ? p.st.toUpperCase() : note ? 'NOT A LIVE FACE' : 'NOT REGISTERED YET', tm }, name, photo);
+  const show = tm => showResult({ cls: known ? 'out' : 'unk', meta: esc(note || (known ? 'Known visitor / staff. Not a student.' : 'Not in the student list.')), st: known ? p.st.toUpperCase() : note ? 'NOT A LIVE FACE' : 'NOT REGISTERED YET', tm }, name, photo);
   if (!known) beep('err');
   show('Recording…');
   sendDisplay({ type: 'unknown', photo, time: clock, note, person: known ? { n: p.n, st: p.st } : null });
@@ -694,7 +694,7 @@ function submitUnknown(f, src, o, note) {
     try {
       const r = await api('logUnknown', rec.photo, rec.best, rec.lrn, rec.device, rec.note, rec.face, rec.pid);
       if (o && r.person) { Object.assign(o.person, r.person); G.seenP[r.person.id] = now; }
-      show('Recorded ' + t12(r.time) + (r.person ? ' · ' + r.person.id + (r.person.v > 1 ? ' · ika-' + r.person.v + ' beses' : '') : ''));
+      show('Recorded ' + t12(r.time) + (r.person ? ' · ' + r.person.id + (r.person.v > 1 ? ' · visit no. ' + r.person.v : '') : ''));
       if (!known) { S.unkToday = (S.unkToday || 0) + 1; renderSide(); }
     } catch (e) {
       queueUnknown(rec);
@@ -876,11 +876,11 @@ function studentForm(s) {
 /* Guided enrollment: 5 head poses × 3 good samples each. Each pose is averaged into one
    descriptor, so the system knows the whole face (front, both sides, up, down). */
 const POSES = [
-  { k: 'front', t: 'Front', say: 'Tumingin nang diretso sa camera.', ok: (y, p) => Math.abs(y) < 0.14 && Math.abs(p) < 0.16 },
-  { k: 'sideA', t: 'Side 1', say: 'Dahan-dahang ilingon ang ulo sa isang gilid.', ok: (y) => Math.abs(y) > 0.2 && Math.abs(y) < 0.65 },
-  { k: 'sideB', t: 'Side 2', say: 'Ngayon, ilingon naman sa kabilang gilid.', ok: (y, p, st) => Math.abs(y) > 0.2 && Math.abs(y) < 0.65 && Math.sign(y) !== st.ySign },
-  { k: 'tiltA', t: 'Chin up', say: 'Bahagyang itaas ang baba (chin up).', ok: (y, p) => Math.abs(p) > 0.12 && Math.abs(p) < 0.55 && Math.abs(y) < 0.22 },
-  { k: 'tiltB', t: 'Chin down', say: 'Bahagyang ibaba ang baba (chin down).', ok: (y, p, st) => Math.abs(p) > 0.12 && Math.abs(p) < 0.55 && Math.abs(y) < 0.22 && Math.sign(p) !== st.pSign }
+  { k: 'front', t: 'Front', say: 'Look straight at the camera.', ok: (y, p) => Math.abs(y) < 0.14 && Math.abs(p) < 0.16 },
+  { k: 'sideA', t: 'Side 1', say: 'Slowly turn your head to one side.', ok: (y) => Math.abs(y) > 0.2 && Math.abs(y) < 0.65 },
+  { k: 'sideB', t: 'Side 2', say: 'Now turn to the other side.', ok: (y, p, st) => Math.abs(y) > 0.2 && Math.abs(y) < 0.65 && Math.sign(y) !== st.ySign },
+  { k: 'tiltA', t: 'Chin up', say: 'Raise your chin a little.', ok: (y, p) => Math.abs(p) > 0.12 && Math.abs(p) < 0.55 && Math.abs(y) < 0.22 },
+  { k: 'tiltB', t: 'Chin down', say: 'Lower your chin a little.', ok: (y, p, st) => Math.abs(p) > 0.12 && Math.abs(p) < 0.55 && Math.abs(y) < 0.22 && Math.sign(p) !== st.pSign }
 ];
 const PER_POSE = 3;
 function avgEmb(list) {
@@ -958,9 +958,9 @@ async function enrollFace(s) {
       const W = v.videoWidth, H = v.videoHeight; if (c.width !== W) { c.width = W; c.height = H; }
       const ctx = c.getContext('2d'); ctx.clearRect(0, 0, W, H);
       const P = POSES[st.step];
-      say(P ? P.say : 'Tapos na!');
+      say(P ? P.say : 'Done!');
       const faces = res.face || [];
-      if (faces.length !== 1) { msg(faces.length ? 'Isang mukha lang dapat ang nasa camera.' : 'No face detected.'); faces.forEach(f => drawFace(ctx, W, f.box, '#ff6b5e', null, true)); await sleep(0); continue; }
+      if (faces.length !== 1) { msg(faces.length ? 'Only one face should be in the camera.' : 'No face detected.'); faces.forEach(f => drawFace(ctx, W, f.box, '#ff6b5e', null, true)); await sleep(0); continue; }
       const f = faces[0];
       const rot = f.rotation && f.rotation.angle;
       const yaw = rot ? rot.yaw : 0, pitch = rot ? rot.pitch : 0;
@@ -970,9 +970,9 @@ async function enrollFace(s) {
       const okPose = st.noRot || P.ok(yaw, pitch, st);
       const good = okSize && okScore && okLive && okPose;
       drawFace(ctx, W, f.box, good ? '#c4f04d' : '#ffb547', null, true);
-      if (!okSize) msg('Lumapit pa sa camera.');
-      else if (!okLive) msg('Live face not detected. Alisin ang phone/photo at humarap sa camera.');
-      else if (!okScore) msg('Huminto sandali at humarap nang maayos.');
+      if (!okSize) msg('Come closer to the camera.');
+      else if (!okLive) msg('Live face not detected. Remove the phone/photo and face the camera.');
+      else if (!okScore) msg('Hold still and face the camera.');
       else if (!okPose) msg(P.say);
       else if (performance.now() - lastT > 350) {
         lastT = performance.now();
@@ -984,7 +984,7 @@ async function enrollFace(s) {
         if (front.length) {
           const sim = FACE.sim(emb, FACE.norm(avgEmb(front)));
           const need = st.step === 0 ? thr() : thr() - 0.15;
-          if (sim < need) { msg('Hindi malinaw ang sample — dahan-dahan lang at huwag gumalaw nang mabilis.'); await sleep(0); continue; }
+          if (sim < need) { msg('The sample is not clear. Move slowly.'); await sleep(0); continue; }
         }
         st.got[st.step].push(emb);
         if (st.step === 1 && !st.ySign) st.ySign = Math.sign(yaw) || 1;
@@ -992,8 +992,8 @@ async function enrollFace(s) {
         if (st.step === 0 && (f.faceScore || f.score) >= photoScore) { photoScore = f.faceScore || f.score; photo = thumb(frame, f.box, 240, true); }
         if (st.got[st.step].length >= PER_POSE) st.step++;
         paint();
-        msg(st.step < POSES.length ? 'Good! ' + POSES[st.step].say : 'Kumpleto na! Press “Save face”.');
-        if (st.step >= POSES.length) { running = false; say('Kumpleto na!'); $('#eSave').disabled = false; }
+        msg(st.step < POSES.length ? 'Good! ' + POSES[st.step].say : 'Complete! Press “Save face”.');
+        if (st.step >= POSES.length) { running = false; say('Complete!'); $('#eSave').disabled = false; }
       }
       await sleep(0);
     }
@@ -1033,7 +1033,7 @@ async function viewReports() {
   </div>
   <div class="card glass" id="rSf2" style="margin-bottom:14px">
     <div class="row" style="align-items:center">
-      <div class="grow" style="min-width:220px"><b style="font-size:15px">School Form 2 (SF2)</b><div class="help">Pumili ng section at petsa sa itaas. Buong buwan ang laman ng Excel at PDF.</div></div>
+      <div class="grow" style="min-width:220px"><b style="font-size:15px">School Form 2 (SF2)</b><div class="help">Choose the section and date above. Excel and PDF contain the whole month.</div></div>
       <button class="btn p" data-k="xlsx">Save (Excel)</button>
       <button class="btn p" data-k="pdf">Save (PDF)</button>
       ${S.me.role === 'Viewer' ? '' : '<button class="btn p" data-k="send">Send to Adviser (SF2)</button>'}
@@ -1080,9 +1080,9 @@ const nameList = (t, a) => a.length ? `<details class="sf2-d"><summary>${t} (${a
 function skipList(a) { const by = {}; a.forEach(x => (by[x.why] = by[x.why] || []).push(x.ymd)); return Object.keys(by).map(w => `<li>${esc(dayList(by[w]))}: ${esc(w)}</li>`).join(''); }
 /** The section and dates on the screen. Uses the current filters even if Generate was not pressed again. */
 async function sf2Params() {
-  if (!$('#rS').value) { $('#rS').focus(); throw new Error('Pumili muna ng Section. Ang SF2 ay bawat section.'); }
+  if (!$('#rS').value) { $('#rS').focus(); throw new Error('Choose a Section first. The SF2 is per section.'); }
   const now = formParams();
-  if (JSON.stringify(now) !== JSON.stringify(S.reportParams) || !S.report) { await runReport(); if (!S.report) throw new Error('Hindi na-generate ang report.'); }
+  if (JSON.stringify(now) !== JSON.stringify(S.reportParams) || !S.report) { await runReport(); if (!S.report) throw new Error('The report was not generated.'); }
   return { section: now.section, grade: now.grade, from: S.report.from, to: S.report.to };
 }
 async function sf2Do(kind) {
@@ -1091,44 +1091,45 @@ async function sf2Do(kind) {
   const lock = on => $$('#rSf2 button').forEach(b => b.disabled = on);
   try {
     const p = await sf2Params(); lock(true);
-    toast(kind === 'send' ? 'Tinitingnan ang SF2 ng adviser…' : 'Ginagawa ang SF2…');
+    toast(kind === 'send' ? 'Checking the adviser’s SF2…' : 'Creating the SF2…');
     const months = monthsOf(p.from, p.to), list = [];
     for (const month of months) list.push(await api('getSf2', Object.assign({ month }, kind === 'send' ? p : { section: p.section, grade: p.grade })));
     if (kind === 'send') return sendModal(p, months, list);
     for (const d of list) SF2.download(await (kind === 'xlsx' ? SF2.excelBlob(d) : SF2.pdfBlob(d)), SF2.fileName(d) + '.' + kind);
-    const L = list[list.length - 1], miss = [...new Set(list.flatMap(d => d.missing))];
-    $('#sf2Msg').innerHTML = `<b>Na-save: ${esc(list.map(d => 'SF2 ' + d.key).join(', '))}</b>${L.linked ? '' : `<div>${esc(L.why)} Kaya listahan ng students sa SAFE ang ginamit.</div>`}` + nameList('Walang marka dahil wala pang enrolled na mukha', miss);
-    toast('Na-save ang SF2');
+    const L = list[list.length - 1], miss = [...new Set(list.flatMap(d => d.missing))], un = list.flatMap(d => d.unseen || []);
+    $('#sf2Msg').innerHTML = `<b>Saved: ${esc(list.map(d => 'SF2 ' + d.key).join(', '))}</b>${L.linked ? '' : `<div>${esc(L.why)} The student list of SAFE was used instead.</div>`}` + (un.length ? '<div>The gate does not mark anyone absent. Learners not seen are left blank.</div>' + unseenList(un) : '') + nameList('No enrolled face yet', miss);
+    toast('SF2 saved');
   } catch (e) { fail(e); } finally { S.sf2Busy = false; lock(false); }
 }
+const unseenList = a => a.length ? `<details class="sf2-d"><summary>Not seen at the gate, for the adviser to check (${a.length} ${a.length === 1 ? 'day' : 'days'})</summary>${a.map(x => `<div><b>${dayList([x.ymd])}</b> (${x.names.length}): ${x.names.map(esc).join('; ')}</div>`).join('')}</details>` : '';
 function dayCounts(d) {
   const M = d.sf2.months[d.key], n = (o, x) => d.students.filter(s => ((o || {})[s.sid] || []).includes(x)).length;
-  return d.days.map(y => { const x = Number(y.slice(8)), a = n(M.abs, x), l = n(M.lt, x); return `<tr><td>${dayList([y])}</td><td>${d.students.length - a}</td><td>${l}</td><td>${a}</td></tr>`; });
+  return d.days.map(y => { const l = n(M.lt, Number(y.slice(8))), u = ((d.unseen || []).find(z => z.ymd === y) || { names: [] }).names.length; return `<tr><td>${dayList([y])}</td><td>${l}</td><td>${d.students.length - l}</td><td>${u}</td></tr>`; });
 }
 function sendModal(p, months, list) {
   const bad = list.find(d => !d.linked);
   if (bad) {
-    modal(`<h2>Hindi pa maipapadala</h2><p>${esc(bad.why)}</p><div class="row" style="justify-content:flex-end"><button class="btn p" id="snX">OK</button></div>`);
+    modal(`<h2>Cannot send yet</h2><p>${esc(bad.why)}</p><div class="row" style="justify-content:flex-end"><button class="btn p" id="snX">OK</button></div>`);
     $('#snX').onclick = closeModal; return;
   }
   const days = list.flatMap(d => d.days), sk = list.flatMap(d => d.skipped), uniq = k => [...new Set(list.flatMap(d => d[k]))].sort();
   const box = modal(`<h2>Send to Adviser (SF2)</h2>
     <div class="grid2" style="margin-bottom:10px"><div><span class="help">Adviser</span><br><b>${esc(list[0].school.adviser)}</b></div><div><span class="help">Section</span><br><b>Grade ${esc(list[0].school.grade)} – ${esc(list[0].school.section)}</b></div></div>
-    <p><b>${days.length} araw ang ilalagay sa SF2 sa DJC One Click</b>${days.length ? '' : '.'}</p>
-    ${days.length ? `<div class="tablewrap" style="max-height:210px;margin-bottom:10px"><table class="t"><thead><tr><th>Araw</th><th>Present / walang marka</th><th>Late (L)</th><th>Absent (X)</th></tr></thead><tbody>${list.flatMap(dayCounts).join('')}</tbody></table></div>` : ''}
-    ${sk.length ? `<div class="help">Hindi isasama:</div><ul class="help sf2-ul">${skipList(sk)}</ul>` : ''}
-    ${days.length ? '<p class="help">X = walang scan sa gate (absent). L = late. Blangko = present. Hindi papalitan ang mga araw na may record na ang adviser.</p>' : ''}
-    ${list.some(d => d.includesToday) ? '<p class="help">Kasama ang araw na ito. Kung may darating pa, pindutin ulit ang Send mamaya para ma-update.</p>' : ''}
-    ${nameList('Walang marka, i-check ng adviser: wala pang enrolled na mukha', uniq('missing'))}${nameList('Nasa SAFE pero wala sa class list ng adviser', uniq('notInOneClick'))}
+    <p><b>${days.length} ${days.length === 1 ? 'day' : 'days'} will be placed in the SF2 in DJC One Click</b></p>
+    ${days.length ? `<div class="tablewrap" style="max-height:210px;margin-bottom:10px"><table class="t"><thead><tr><th>Day</th><th>Late (L)</th><th>Blank</th><th>Not seen at the gate</th></tr></thead><tbody>${list.flatMap(dayCounts).join('')}</tbody></table></div>` : ''}
+    ${sk.length ? `<div class="help">Not included:</div><ul class="help sf2-ul">${skipList(sk)}</ul>` : ''}
+    ${days.length ? '<p class="help">No X will be placed. L = late. Learners not seen at the gate are left blank and shaded light orange in One Click and One Tap (not printed). The adviser marks X if they are really absent. Days already recorded by the adviser are not replaced.</p>' : ''}
+    ${list.some(d => d.includesToday) ? '<p class="help">Today is included. If more students arrive, press Send again later to update.</p>' : ''}
+    ${unseenList(list.flatMap(d => d.unseen || []))}${nameList('No enrolled face yet', uniq('missing'))}${nameList('In SAFE but not in the adviser’s class list', uniq('notInOneClick'))}
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="snX">${days.length ? 'Cancel' : 'Close'}</button>${days.length ? '<button class="btn p" id="snGo">Send to Adviser</button>' : ''}</div>`);
   $('#snX').onclick = closeModal;
   if ($('#snGo')) $('#snGo').onclick = async () => {
-    $('#snGo').disabled = $('#snX').disabled = true; $('#snGo').textContent = 'Ipinapadala…';
+    $('#snGo').disabled = $('#snX').disabled = true; $('#snGo').textContent = 'Sending…';
     const sent = [];
     try {
       for (let i = 0; i < months.length; i++) if (list[i].days.length) sent.push(...(await api('sendSf2', Object.assign({ month: months[i] }, p))).sent);
-      closeModal(); toast('Naipadala sa SF2 ni ' + list[0].school.adviser);
-      if ($('#sf2Msg')) $('#sf2Msg').innerHTML = `<b>Naipadala na kay ${esc(list[0].school.adviser)}: ${esc(dayList(sent))}</b><div>Lalabas ito sa SF2 niya sa DJC One Click sa loob ng 30 segundo.</div>`;
+      closeModal(); toast('Sent to the SF2 of ' + list[0].school.adviser);
+      if ($('#sf2Msg')) $('#sf2Msg').innerHTML = `<b>Sent to ${esc(list[0].school.adviser)}: ${esc(dayList(sent))}</b><div>It will appear in the adviser’s SF2 in DJC One Click within 30 seconds and can be edited anytime.</div>` + unseenList(list.flatMap(d => d.unseen || []));
     } catch (e) { fail(e); if (document.body.contains(box)) { $('#snX').disabled = $('#snGo').disabled = false; $('#snGo').textContent = 'Send to Adviser'; } }
   };
 }
@@ -1300,16 +1301,16 @@ function renderSettings(d) {
         <div class="grid2">${inp('principalName', 'Principal (for “Noted by”)')}${inp('principalPosition', 'Position')}</div>
       </div>
       <div class="card glass" style="margin-bottom:14px"><h3>DJC One Click (SF2)</h3>
-        ${inp('oneClickDb', 'Link ng Google Sheet na “DJC One Click Database”', 'text', 'Buksan ang Sheet sa Google Drive, kopyahin ang link, i-paste dito.')}
+        ${inp('oneClickDb', 'Link of the Google Sheet “DJC One Click Database”', 'text', 'Open the Sheet in Google Drive, copy the link and paste it here.')}
         <div class="row" style="justify-content:flex-end"><button class="btn p" id="ocTest">Save and test connection</button></div>
         <div class="help" id="ocOut"></div>
       </div>
       <div class="card glass" style="margin-bottom:14px"><h3>Face recognition</h3>
         <div class="grid2">
-          ${inp('faceThreshold', 'Match threshold (0.40–0.70)', 'number', 'Mas mataas = mas mahigpit. Default 0.50. Itaas kung may maling pangalan.')}
+          ${inp('faceThreshold', 'Match threshold (0.40–0.70)', 'number', 'Higher = stricter. Default 0.50. Raise it if a wrong name appears.')}
           ${inp('faceMargin', 'Margin vs next student', 'number', 'Best match must beat the 2nd best by this much (0.05).')}
-          ${inp('confirmFrames', 'Confirm frames', 'number', 'Ilang frames ang dapat magtugma bago lumabas ang pangalan (3 pataas).')}
-          ${inp('cooldownMinutes', 'Minutes from time in to time out', 'number', 'Isang time in at isang time out lang bawat araw.')}
+          ${inp('confirmFrames', 'Confirm frames', 'number', 'How many frames must match before the name appears (3 or more).')}
+          ${inp('cooldownMinutes', 'Minutes from time in to time out', 'number', 'Only one time in and one time out per day.')}
           ${inp('antispoofMin', 'Anti-spoof minimum (0–1)', 'number', 'Lower it if real students are rejected.')}
         </div>
         ${chk('antispoof', 'Block photos / phone screens (anti-spoof)')}
@@ -1333,11 +1334,11 @@ function renderSettings(d) {
     catch (e) { fail(e); }
   };
   $('#ocTest').onclick = async () => {
-    const b = $('#ocTest'); b.disabled = true; $('#ocOut').textContent = 'Kumokonekta…';
+    const b = $('#ocTest'); b.disabled = true; $('#ocOut').textContent = 'Connecting…';
     try {
       await api('saveSettings', { oneClickDb: $('#set_oneClickDb').value.trim() });
       const r = await api('testOneClick');
-      $('#ocOut').innerHTML = '<b style="color:var(--ok)">Connected: ' + esc(r.name) + '</b><br>' + (r.classes.map(c => 'Grade ' + esc(c.grade) + ' ' + esc(c.section) + ' · ' + esc(c.adviser) + ' · ' + c.learners + ' learners' + (c.inSafe ? '' : ' <span style="color:var(--late)">(wala pang ganitong section sa SAFE)</span>')).join('<br>') || 'Wala pang class na may section at learners.');
+      $('#ocOut').innerHTML = '<b style="color:var(--ok)">Connected: ' + esc(r.name) + '</b><br>' + (r.classes.map(c => 'Grade ' + esc(c.grade) + ' ' + esc(c.section) + ' · ' + esc(c.adviser) + ' · ' + c.learners + ' learners' + (c.inSafe ? '' : ' <span style="color:var(--late)">(this section is not in SAFE yet)</span>')).join('<br>') || 'No class with a section and learners yet.');
     } catch (e) { $('#ocOut').innerHTML = '<b style="color:var(--bad)">' + esc(e.message) + '</b>'; } finally { b.disabled = false; }
   };
   $('#setSave').onclick = async () => {
@@ -1454,8 +1455,8 @@ function renderOfficers(d) {
 const UNK_STATUS = ['Pending', 'Visitor', 'Student – not enrolled', 'Staff', 'Resolved'];
 const unkOpts = cur => UNK_STATUS.map(x => `<option ${x === cur ? 'selected' : ''}>${x}</option>`).join('');
 function unkHead(right) {
-  return pageHead('Face Database', 'Mga pumasok sa gate na hindi pa registered na student: guests, bisita, at students na wala pang enrolled na mukha.', right || '') +
-    `<div class="seg" id="ukTabs" style="margin-bottom:14px"><button data-t="people" class="${S.unkTab !== 'log' ? 'on' : ''}">Mga mukha</button><button data-t="log" class="${S.unkTab === 'log' ? 'on' : ''}">Entry log</button></div>`;
+  return pageHead('Face Database', 'People who entered the gate and are not registered students: guests, visitors and students without an enrolled face.', right || '') +
+    `<div class="seg" id="ukTabs" style="margin-bottom:14px"><button data-t="people" class="${S.unkTab !== 'log' ? 'on' : ''}">Faces</button><button data-t="log" class="${S.unkTab === 'log' ? 'on' : ''}">Entry log</button></div>`;
 }
 function bindTabs() { $('#ukTabs').onclick = e => { const t = e.target.dataset.t; if (!t) return; S.unkTab = t; viewUnknown(); }; }
 async function viewUnknown() {
@@ -1471,8 +1472,8 @@ function renderPeople(d) {
   const Q = S.ppl, end = d.offset + d.rows.length, n = k => d.counts[k] || 0;
   $('#main').innerHTML = unkHead() + `
   <div class="tiles">
-    <div class="tile glass"><div class="k">Mga taong nakita</div><div class="v">${d.all}</div></div>
-    <div class="tile glass"><div class="k">Hindi pa kilala</div><div class="v" style="color:var(--late)">${n('Pending')}</div></div>
+    <div class="tile glass"><div class="k">People seen</div><div class="v">${d.all}</div></div>
+    <div class="tile glass"><div class="k">Not identified yet</div><div class="v" style="color:var(--late)">${n('Pending')}</div></div>
     <div class="tile glass"><div class="k">Visitors</div><div class="v" style="color:var(--info)">${n('Visitor')}</div></div>
     <div class="tile glass"><div class="k">Students not enrolled</div><div class="v" style="color:var(--bad)">${n('Student – not enrolled')}</div></div>
   </div>
@@ -1485,12 +1486,12 @@ function renderPeople(d) {
       <div class="unk-ph">${r.Photo ? `<img src="${esc(r.Photo)}" alt="">` : ic('alert')}</div>
       <div class="unk-b">
         <div class="unk-top"><b>${esc(r.Name || 'Not registered yet')}</b>${badge(r.Status)}</div>
-        <div class="help">${esc(r.ID)} · ${r.Visits} beses nakita<br>Una: ${esc(longDate(r.FirstSeen.slice(0, 10)))}, ${t12(r.FirstSeen.slice(11))}<br>Huli: ${esc(longDate(r.LastSeen.slice(0, 10)))}, ${t12(r.LastSeen.slice(11))}</div>
-        <div class="field" style="margin:8px 0 6px"><label>Pangalan</label><input data-f="name" value="${esc(r.Name)}" placeholder="Full name"></div>
-        <div class="field" style="margin:0 0 6px"><label>Sino ito?</label><select data-f="status">${unkOpts(r.Status)}</select></div>
-        <div class="field" style="margin:0 0 8px"><label>Note</label><input data-f="note" value="${esc(r.Note)}" placeholder="Sadya, kasama ni…"></div>
+        <div class="help">${esc(r.ID)} · Seen ${r.Visits} ${Number(r.Visits) === 1 ? 'time' : 'times'}<br>First: ${esc(longDate(r.FirstSeen.slice(0, 10)))}, ${t12(r.FirstSeen.slice(11))}<br>Last: ${esc(longDate(r.LastSeen.slice(0, 10)))}, ${t12(r.LastSeen.slice(11))}</div>
+        <div class="field" style="margin:8px 0 6px"><label>Name</label><input data-f="name" value="${esc(r.Name)}" placeholder="Full name"></div>
+        <div class="field" style="margin:0 0 6px"><label>Who is this?</label><select data-f="status">${unkOpts(r.Status)}</select></div>
+        <div class="field" style="margin:0 0 8px"><label>Note</label><input data-f="note" value="${esc(r.Note)}" placeholder="Purpose of visit, with whom…"></div>
         <div class="row"><button class="btn sm p" data-a="save">Save</button><button class="btn sm r" data-a="del">Delete</button></div>
-      </div></div>`).join('') || '<div class="card glass"><div class="help">Walang nakitang record.</div></div>'}
+      </div></div>`).join('') || '<div class="card glass"><div class="help">No records found.</div></div>'}
   </div>
   <div class="row" style="margin-top:14px;align-items:center;justify-content:center"><button class="btn sm" id="ppPrev" ${d.offset ? '' : 'disabled'}>Previous</button><span class="help">${d.total ? d.offset + 1 : 0}–${end} of ${d.total}</span><button class="btn sm" id="ppNext" ${end < d.total ? '' : 'disabled'}>Next</button></div>`;
   bindTabs();
@@ -1500,7 +1501,7 @@ function renderPeople(d) {
   $('#main').onclick = async e => {
     const b = e.target.closest('button[data-a]'); if (!b) return;
     const card = b.closest('.unk-card'), id = card.dataset.id, val = k => $(`[data-f="${k}"]`, card).value.trim();
-    if (b.dataset.a === 'del' && !confirm('Burahin ang ' + id + '? Mabubura ang mukha, photo at entry log niya. Hindi na ito maibabalik.')) return;
+    if (b.dataset.a === 'del' && !confirm('Delete ' + id + '? The face, photo and entry log of this person will be deleted. This cannot be undone.')) return;
     b.disabled = true;
     try {
       if (b.dataset.a === 'del') await api('deletePerson', id); else await api('updatePerson', id, { name: val('name'), status: val('status'), note: val('note') });
@@ -1525,12 +1526,12 @@ function renderUnknown(list) {
       <div class="unk-ph">${r.Photo ? `<img src="${esc(r.Photo)}" alt="">` : ic('alert')}</div>
       <div class="unk-b">
         <div class="unk-top"><b>${esc(r.Name || (r.PersonID ? 'Not registered yet' : 'Unknown'))}</b>${badge(r.Status)}</div>
-        <div class="help">${esc(longDate(r.Date))} · ${t12(r.Time)} · ${esc(r.Device || 'Gate')}${r.PersonID ? '<br>' + esc(r.PersonID) + ' · ' + (r.Visits || 1) + ' beses nakita' : ''}${r.Note ? '<br>' + esc(r.Note) : ''}</div>
-        ${r.PersonID ? `<button class="btn sm" data-p="${esc(r.PersonID)}" style="margin-top:10px">Buksan sa Mga mukha</button>` : `
+        <div class="help">${esc(longDate(r.Date))} · ${t12(r.Time)} · ${esc(r.Device || 'Gate')}${r.PersonID ? '<br>' + esc(r.PersonID) + ' · seen ' + (r.Visits || 1) + (Number(r.Visits || 1) === 1 ? ' time' : ' times') : ''}${r.Note ? '<br>' + esc(r.Note) : ''}</div>
+        ${r.PersonID ? `<button class="btn sm" data-p="${esc(r.PersonID)}" style="margin-top:10px">Open in Faces</button>` : `
         <div class="field" style="margin:8px 0 6px"><label>Who is this?</label><select data-f="status">${unkOpts(r.Status)}</select></div>
         <div class="field" style="margin:0 0 8px"><label>Note</label><input data-f="note" value="${esc(r.Note)}" placeholder="Name, purpose of visit…"></div>
         <button class="btn sm p" data-sv="1">Save</button>`}
-      </div></div>`).join('') || '<div class="card glass"><div class="help">Walang record sa mga petsang ito.</div></div>'}
+      </div></div>`).join('') || '<div class="card glass"><div class="help">No records on these dates.</div></div>'}
   </div>`;
   bindTabs();
   $('#ukGo').onclick = () => { S.unkView = { from: $('#ukF').value, to: $('#ukT').value || $('#ukF').value }; viewUnknown(); };

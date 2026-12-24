@@ -18,15 +18,15 @@ const FACE = (() => {
     let cache = null;
     try { cache = await caches.open('djc-safe-model'); const hit = await cache.match(URL_); if (hit) { const b = await hit.arrayBuffer(); if (b.byteLength === SIZE) return b; await cache.delete(URL_); } } catch (e) { }
     const res = await fetch(URL_);
-    if (!res.ok) throw new Error('Hindi ma-download ang face model (' + res.status + '). Check the internet connection.');
+    if (!res.ok) throw new Error('Cannot download the face model (' + res.status + '). Check the internet connection.');
     const rd = res.body.getReader(), out = new Uint8Array(SIZE); let n = 0;
     for (;;) {
       const { done, value } = await rd.read(); if (done) break;
-      if (n + value.length > SIZE) throw new Error('Mali ang na-download na face model. Subukan ulit.');
+      if (n + value.length > SIZE) throw new Error('The downloaded face model is not correct. Try again.');
       out.set(value, n); n += value.length;
       if (onProgress) onProgress(Math.round(n / SIZE * 100));
     }
-    if (n !== SIZE) throw new Error('Naputol ang download ng face model. Check the internet, then try again.');
+    if (n !== SIZE) throw new Error('The face model download was interrupted. Check the internet, then try again.');
     try { if (cache) await cache.put(URL_, new Response(out.slice())); } catch (e) { }
     return out.buffer;
   }
