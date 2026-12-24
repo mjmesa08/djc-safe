@@ -44,10 +44,10 @@ header .clk small{font-size:1.5vh;opacity:.75}
 .name{font-size:min(10vh,6.2vw);font-weight:800;letter-spacing:-.03em;line-height:1.1;text-shadow:0 4px 30px rgba(0,0,0,.4);overflow-wrap:break-word;max-height:2.3em;overflow:hidden;padding-bottom:.05em}
 .lrn{margin-top:1.2vh;font-size:min(3.6vh,2.4vw);font-weight:600;opacity:.85}
 .lrn b{font-family:'JetBrains Mono',monospace;letter-spacing:.04em}
-.chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(22vh,15vw),1fr));gap:1.4vh}
+.chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(30vh,20vw),1fr));gap:1.4vh}
 .chip{padding:1.3vh 1.4vw;border-radius:1.8vh;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);min-width:0}
 .chip small{display:block;font-size:min(1.6vh,1.1vw);opacity:.7;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
-.chip b{display:block;font-size:min(3.6vh,2.4vw);overflow-wrap:anywhere;line-height:1.15}
+.chip b{display:block;font-size:min(3.2vh,1.75vw);overflow-wrap:break-word;line-height:1.2}
 .bar{position:absolute;left:0;bottom:0;height:.8vh;background:var(--c);animation:bar linear forwards}
 @keyframes bar{from{width:100%}to{width:0}}
 .card.in{animation:cardIn .5s cubic-bezier(.2,.9,.3,1.1)}
@@ -171,14 +171,15 @@ function showScan(m) {
 }
 
 function showUnknown(m) {
-  setTheme('bad');
+  const p = m.person; // a visitor or staff member the school already knows
+  setTheme(p ? 'out' : 'bad');
   $('photo').innerHTML = m.photo ? `<img src="${esc(m.photo)}" alt="">` : '?';
-  $('circle').innerHTML = ICON.x;
-  $('pill').textContent = 'NOT RECOGNIZED';
-  $('sub').textContent = (m.note ? 'Photo / screen suspected · ' : 'Not enrolled · ') + (m.time || '') + ' · Recorded';
+  $('circle').innerHTML = p ? ICON.check : ICON.x;
+  $('pill').textContent = p ? p.st.toUpperCase() : m.note ? 'NOT RECOGNIZED' : 'NOT REGISTERED YET';
+  $('sub').textContent = (m.note ? 'Photo / screen suspected · ' : p ? '' : 'Wala pa sa listahan · ') + (m.time || '') + ' · Recorded';
   lastId = m.id || '';
-  const ne = $('name'); ne.style.fontSize = ''; ne.textContent = 'Please see the guard';
-  $('lrn').textContent = 'Lumapit po sa guard para sa pag-verify.';
+  const ne = $('name'); ne.style.fontSize = ''; ne.textContent = p ? p.n : 'Please see the guard';
+  $('lrn').textContent = p ? 'Welcome po!' : 'Lumapit po sa guard para sa pag-verify.';
   $('chips').innerHTML = '';
   const card = $('card');
   $('idle').classList.add('hidden');

@@ -176,7 +176,7 @@ function sessionExpired() { store.del('sg_sess'); S.sess = null; stopGate(); $('
 const NAV = [
   { sec: 'MAIN' },
   { id: 'gate', label: 'Gate Scanner', icon: 'scan', roles: ['Owner', 'Admin', 'Guard', 'Officer'], dot: true },
-  { id: 'unknown', label: 'Unrecognized', icon: 'alert', roles: ['Owner', 'Admin'], badge: 'unk' },
+  { id: 'unknown', label: 'Face Database', icon: 'alert', roles: ['Owner', 'Admin'], badge: 'unk' },
   { id: 'reports', label: 'Reports', icon: 'chart', roles: ['Owner', 'Admin', 'Viewer', 'Adviser'],
     sub: [['day', 'Daily', '#c4f04d'], ['week', 'Weekly', '#6cb6ff'], ['month', 'Monthly', '#ffb547'], ['custom', 'Custom range', '#d38cff']] },
   { sec: 'MANAGE', roles: ['Owner', 'Admin', 'Adviser'] },
@@ -283,18 +283,22 @@ async function getHuman() {
         enabled: true,
         detector: { rotation: false, maxDetected: 2, minConfidence: 0.5, return: false },
         mesh: { enabled: true }, iris: { enabled: false }, attention: { enabled: false },
-        description: { enabled: true }, emotion: { enabled: false },
+        description: { enabled: false }, emotion: { enabled: false },
         antispoof: { enabled: true }, liveness: { enabled: false }
       },
       body: { enabled: false }, hand: { enabled: false }, object: { enabled: false },
       gesture: { enabled: false }, segmentation: { enabled: false }
     });
-    await h.load(); await h.warmup();
+    // never wait forever: the warm-up is optional, and a stuck load can be started again
+    await Promise.race([h.load(), sleep(40000).then(() => { throw new Error('Hindi natapos ang pag-load ng face engine. I-refresh ang page (Ctrl+Shift+R), tapos Start ulit.'); })]);
+    await Promise.race([h.warmup().catch(() => null), sleep(6000)]);
     human = h; return h;
   })();
   try { return await humanLoading; } catch (e) { humanLoading = null; throw e; }
 }
 
+function localToday() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+const modelProgress = p => { const el = $('#modelP') || $('#eSay'); if (el) el.textContent = 'Dina-download ang face model… ' + p + '% (isang beses lang sa computer na ito)'; };
 function encEmb(arr) {
   let mx = 0; for (const v of arr) mx = Math.max(mx, Math.abs(v));
   const s = (mx || 1) / 127, b = new Int8Array(arr.length);
@@ -305,14 +309,16 @@ function encEmb(arr) {
 function decEmb(e, s) {
   const bin = atob(e), out = new Array(bin.length);
   for (let i = 0; i < bin.length; i++) { let v = bin.charCodeAt(i); if (v > 127) v -= 256; out[i] = v * s; }
-  return out;
+  return FACE.norm(out);
 }
 let DB = null;
 async function loadDB() {
   const d = await api('getScannerData');
+  if (d.model !== FACE.MODEL) throw new Error('Luma pa ang server. I-paste ang bagong Code.gs sa Apps Script, tapos Deploy → New version.');
   const by = {};
   d.faces.forEach(f => (by[f.l] = by[f.l] || []).push(decEmb(f.e, f.s)));
-  DB = { students: d.students, cfg: d.config, schedule: d.schedule, today: d.today, lrns: Object.keys(by), count: d.faces.length };
+  DB = { students: d.students, cfg: d.config, schedule: d.schedule, today: d.today, lrns: Object.keys(by), count: d.faces.length,
+    done: d.done, people: d.people.map(p => ({ id: p.id, n: p.n, st: p.st, v: p.v, e: decEmb(p.e, p.s) })) };
   DB.sets = DB.lrns.map(l => by[l]);
   DB.lrn = DB.lrns; DB.emb = d.faces; // counts for info line
   return DB;
@@ -328,7 +334,7 @@ function identify(emb, exclude) {
   let best = null, second = null;
   for (let i = 0; i < DB.lrns.length; i++) {
     const l = DB.lrns[i]; if (l === exclude) continue;
-    const sims = DB.sets[i].map(x => human.match.similarity(emb, x)).sort((a, b) => b - a);
+    const sims = DB.sets[i].map(x => FACE.sim(emb, x)).sort((a, b) => b - a);
     const sc = sims.length >= 2 ? (sims[0] + sims[1]) / 2 : sims[0];
     const o = { lrn: l, sim: sc };
     if (!best || sc > best.sim) { second = best; best = o; } else if (!second || sc > second.sim) second = o;
@@ -340,7 +346,7 @@ function identify(emb, exclude) {
 }
 /** A match must pass the threshold AND be clearly better than the next student. */
 function isMatch(m) {
-  return !!m && m.sim >= DB.cfg.matchThreshold && m.margin >= (DB.cfg.matchMargin || 0.06);
+  return !!m && m.sim >= DB.cfg.matchThreshold && m.margin >= (DB.cfg.matchMargin || 0.05);
 }
 
 /* ============================ CAMERAS ============================ */
@@ -430,7 +436,7 @@ function drawFace(ctx, W, box, color, lines, mirror) {
 }
 
 /* ============================ GATE SCANNER ============================ */
-const G = { running: false, stream: null, mode: 'AUTO', hits: {}, hist: {}, sent: {}, recent: [], count: 0, clockT: null, fps: 0, mirror: store.get('sg_mirror', true) };
+const G = { running: false, stream: null, mode: 'AUTO', hist: {}, wait: {}, seenP: {}, tracks: [], recent: [], count: 0, clockT: null, fps: 0, mirror: store.get('sg_mirror', true) };
 
 function viewGate() {
   if (S.me.role === 'Officer' && !S.boot.isOfficerToday) {
@@ -479,7 +485,7 @@ function viewGate() {
   const tick = () => { const c = $('#gClock'); if (!c) return clearInterval(G.clockT); c.textContent = new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit', second: '2-digit' }); };
   tick(); G.clockT = setInterval(tick, 1000);
   fillCamSelect();
-  if (DB) gInfo(); else loadDB().then(gInfo).catch(() => { });
+  if (DB && DB.today === localToday()) gInfo(); else loadDB().then(gInfo).catch(fail);
 }
 
 async function fillCamSelect(announce) {
@@ -512,8 +518,8 @@ async function startGate() {
   const st = $('#gStatus');
   try {
     st.textContent = 'Loading face engine…';
-    $('#gIdle').innerHTML = `<div><div class="spin"></div><b>Loading face recognition…</b><div class="help" style="color:#cfdcc0">First load takes a few seconds.</div></div>`;
-    await Promise.all([getHuman(), DB ? Promise.resolve() : loadDB()]);
+    $('#gIdle').innerHTML = `<div><div class="spin"></div><b>Loading face recognition…</b><div class="help" style="color:#cfdcc0"><span id="modelP">Sandali lang…</span></div></div>`;
+    await Promise.all([getHuman(), FACE.load(modelProgress), DB && DB.today === localToday() ? null : loadDB()]);
     gInfo();
     st.textContent = 'Opening camera…';
     const v = $('#gVideo');
@@ -525,7 +531,7 @@ async function startGate() {
     $('#gCamName').textContent = (CAM.active.label || 'Camera') + ' · ' + v.videoWidth + '×' + v.videoHeight;
     $('#gIdle').classList.add('hidden');
     $('#gLed').classList.add('live');
-    G.running = true; G.hits = {};
+    G.running = true; G.hist = {};
     st.textContent = 'Scanning';
     if (!DB.emb.length) toast('No enrolled faces yet. Enroll students first in “Students & Faces”.', true);
     loopGate();
@@ -541,98 +547,184 @@ function stopGate() {
   const c = $('#gCanvas'); if (c) c.getContext('2d').clearRect(0, 0, c.width, c.height);
   const idle = $('#gIdle'); if (idle && idle.classList.contains('hidden')) { idle.classList.remove('hidden'); idle.innerHTML = `<div><div class="ic">${ic('scan')}</div><b>Scanner stopped</b></div>`; }
 }
+/** The camera picture that was analyzed. Face points and photo always come from the same frame. */
+function grab(video, cv) {
+  const W = video.videoWidth, H = video.videoHeight;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  cv.getContext('2d').drawImage(video, 0, 0, W, H);
+  return cv;
+}
 async function loopGate() {
-  const v = $('#gVideo'), c = $('#gCanvas');
+  const v = $('#gVideo'), c = $('#gCanvas'), frame = document.createElement('canvas');
   let last = performance.now();
+  G.tracks = [];
   while (G.running && v && document.body.contains(v)) {
     if (v.readyState < 2) { await sleep(50); continue; }
-    let res;
-    try { res = await human.detect(v); } catch (e) { await sleep(200); continue; }
+    if (DB.today !== localToday() && Date.now() - (G.dayTry || 0) > 300000) { G.dayTry = Date.now(); try { await loadDB(); gInfo(); } catch (e) { } } // new day: everyone may time in again
+    const draws = [];
+    try {
+      grab(v, frame);
+      const res = await human.detect(frame), used = new Set();
+      for (const f of res.face || []) { const d = await handleFace(f, frame, used); if (d) draws.push([f.box, d]); if (!G.running) break; }
+    } catch (e) { console.warn(e); await sleep(200); continue; }
     if (!G.running) break;
-    const W = v.videoWidth, H = v.videoHeight;
-    if (c.width !== W) { c.width = W; c.height = H; }
+    const W = frame.width, H = frame.height;
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
     const ctx = c.getContext('2d'); ctx.clearRect(0, 0, W, H);
-    (res.face || []).forEach(f => handleFace(f, ctx, W));
+    draws.forEach(([box, d]) => drawFace(ctx, W, box, d[0], d[1], G.mirror));
     const now = performance.now(); G.fps = G.fps * .9 + (1000 / (now - last)) * .1; last = now;
     if ($('#gStatus')) $('#gStatus').textContent = 'Scanning · ' + G.fps.toFixed(0) + ' fps';
     await sleep(0);
   }
 }
 
-/* Recent-frame windows: a decision needs N agreeing frames within a short time,
-   so one bad frame no longer resets the count (faster lock-on). */
+/* A "track" is one person standing in front of the camera. The name is shown only after several
+   frames agree, so a single unclear frame can never put a wrong name on someone. */
+function trackOf(f, used) {
+  const now = performance.now(), x = f.box[0] + f.box[2] / 2, y = f.box[1] + f.box[3] / 2;
+  G.tracks = G.tracks.filter(t => now - t.at < 900);
+  let best = null, bd = f.box[2] * 0.6;
+  G.tracks.forEach(t => { const d = Math.hypot(t.x - x, t.y - y); if (!used.has(t) && d < bd) { bd = d; best = t; } });
+  if (!best) { best = { votes: [], out: null, checked: 0 }; G.tracks.push(best); }
+  best.x = x; best.y = y; best.at = now; used.add(best);
+  return best;
+}
+/** One frame = one vote: an enrolled student (LRN), '?' (nobody enrolled), '~' (not clear)
+    or '=' (looks like two enrolled students, so the app must not choose). */
+function vote(t, emb, f, W) {
+  const cfg = DB.cfg, m = identify(emb), now = performance.now();
+  const rot = f.rotation && f.rotation.angle, front = !rot || (Math.abs(rot.yaw) < 0.35 && Math.abs(rot.pitch) < 0.35);
+  let k = isMatch(m) ? m.lrn : m && m.sim >= cfg.matchThreshold ? '=' : m && m.sim >= cfg.matchThreshold - 0.1 ? '~' : '?';
+  if (k === '?' && (!front || f.box[2] < W * 0.09)) k = '~';
+  if (t.out && k !== '~' && k !== t.out.k && !(k === '=' && m.lrn === t.out.k)) { t.out = null; t.votes = []; } // somebody else stepped in
+  // the face must keep looking like the name on the box: when somebody else takes the place, the old name is removed
+  if (t.out && (t.out.k !== '?' || front)) {
+    const own = t.out.k === '?' ? [t.out.emb] : DB.sets[DB.lrns.indexOf(t.out.k)] || [];
+    t.diff = Math.max(-1, ...own.map(x => FACE.sim(emb, x))) < 0.3 ? (t.diff || 0) + 1 : 0;
+    if (t.diff >= 2) { t.out = null; t.votes = []; t.diff = 0; }
+  } else t.diff = 0;
+  t.votes = t.votes.filter(x => now - x.at < 4000).slice(-24);
+  t.votes.push({ at: now, k, sim: m ? m.sim : 0, emb });
+  t.twin = false;
+  if (t.out) return;
+  const cnt = {}; t.votes.forEach(x => cnt[x.k] = (cnt[x.k] || 0) + 1);
+  t.twin = (cnt['='] || 0) >= 5;
+  const n = t.votes.length, top = Object.keys(cnt).filter(x => x !== '?' && x !== '~' && x !== '=').sort((a, b) => cnt[b] - cnt[a])[0];
+  if (top && cnt[top] >= Math.max(3, cfg.confirmFrames) && cnt[top] / n >= 0.7) {
+    const sims = t.votes.filter(x => x.k === top).map(x => x.sim);
+    t.out = { k: top, sim: sims.reduce((a, b) => a + b, 0) / sims.length };
+  } else if (!cnt['='] && (top ? cnt[top] : 0) / n <= 0.2 && ((cnt['?'] || 0) >= 5 || n >= 14)) {
+    const e = FACE.norm(avgEmb(t.votes.filter(x => x.k === '?' || x.k === '~').map(x => x.emb)));
+    t.out = { k: '?', emb: e, m, person: findPerson(e) };
+  }
+}
+/** Looks for the face among people who are not enrolled but were seen before. */
+function findPerson(e) {
+  let best = null, bs = DB.cfg.matchThreshold + 0.05;
+  DB.people.forEach(p => { const s = FACE.sim(e, p.e); if (s >= bs) { bs = s; best = p; } });
+  return best;
+}
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const hmMin = t => { const p = String(t || '').split(':').map(Number); return p[0] * 60 + (p[1] || 0); };
+/** One time in and one time out per student per day. The server checks the same rule again. */
+function needScan(lrn) {
+  const d = DB.done[lrn], sc = DB.schedule;
+  if (!d) return true;
+  if (d[1] || G.mode === 'IN') return false;
+  if (nowMin() - hmMin(d[0]) < Math.max(1, DB.cfg.cooldownMinutes)) return false;
+  return G.mode === 'OUT' || (sc.classDay && !!sc.timeOut && nowMin() >= hmMin(sc.timeOut));
+}
+/* Recent-frame window, used for photo/screen detection. */
 function hit(key, ms) {
   const now = performance.now();
   const h = (G.hist[key] = (G.hist[key] || []).filter(t => now - t < ms));
   h.push(now);
   return h.length;
 }
-function handleFace(f, ctx, W) {
-  const cfg = DB.cfg, mir = G.mirror;
-  if (f.box[2] < W * 0.07) { drawFace(ctx, W, f.box, '#9aa391', ['Lumapit pa (come closer)'], mir); return; }
+/** Returns [color, lines] for the box, and records the person when the decision is sure. */
+async function handleFace(f, src, used) {
+  const cfg = DB.cfg, W = src.width;
+  if (f.box[2] < W * 0.07) return ['#9aa391', ['Lumapit pa (come closer)']];
   if (cfg.antispoof && typeof f.real === 'number' && f.real < cfg.antispoofMin) {
-    drawFace(ctx, W, f.box, '#ff6b5e', ['Not a live face', 'Photo / screen suspected'], mir);
-    if (cfg.recordUnknown && hit('__spoof', 3000) >= 10 && f.box[2] >= W * 0.09) submitUnknown(f, null, 'Not a live face (photo/screen suspected)');
-    return;
+    if (cfg.recordUnknown && hit('__spoof', 3000) >= 10 && f.box[2] >= W * 0.09) { G.hist.__spoof = []; submitUnknown(f, src, null, 'Not a live face (photo/screen suspected)'); }
+    return ['#ff6b5e', ['Not a live face', 'Photo / screen suspected']];
   }
-  if (!f.embedding || !f.embedding.length) return;
-  const m = identify(f.embedding);
-  if (!isMatch(m)) {
-    drawFace(ctx, W, f.box, '#ff6b5e', ['UNRECOGNIZED FACE', 'Not enrolled in the system'], mir);
-    if (cfg.recordUnknown && hit('__unk', 2500) >= 5 && f.box[2] >= W * 0.09) submitUnknown(f, m, '');
-    return;
+  const t = trackOf(f, used);
+  // undecided: check every frame. Decided: re-check often enough to notice another person.
+  if (!t.out || performance.now() - t.checked > 300) {
+    const emb = await FACE.embed(src, f);
+    if (emb) { t.checked = performance.now(); vote(t, emb, f, W); }
   }
-  const s = DB.students[m.lrn] || { n: m.lrn, g: '', c: '', s: '' };
-  const sentAt = G.sent[m.lrn];
-  const cooling = sentAt && (Date.now() - sentAt < Math.max(1, cfg.cooldownMinutes) * 60000);
-  drawFace(ctx, W, f.box, cooling ? '#6cb6ff' : '#c4f04d', [s.n, 'LRN ' + m.lrn + ' · ' + Math.round(m.sim * 100) + '%', [s.g, s.t, s.c, s.s].filter(Boolean).join(' / ') + (cooling ? '  ✓ recorded' : '')], mir);
-  if (!cooling && hit(m.lrn, 1500) >= Math.max(1, cfg.confirmFrames)) submitScan(m.lrn, m.sim, s, f);
+  const o = t.out;
+  if (!o) return ['#ffb547', t.twin ? ['May kamukhang student', 'Tawagin ang officer para i-check'] : ['Kinikilala…', 'Tumingin sa camera']];
+  if (o.k === '?') {
+    if (cfg.recordUnknown && !o.sent) o.sent = submitUnknown(f, src, o, '');
+    const p = o.person, named = p && p.n;
+    if (named && (p.st === 'Visitor' || p.st === 'Staff')) return ['#8e7bff', [p.n, p.st.toUpperCase() + ' · ' + p.id, 'Hindi student']];
+    return ['#ff6b5e', ['NOT REGISTERED YET', named ? p.n : p && p.id ? p.id + ' · nakita na ng ' + p.v + ' beses' : 'Wala pa sa listahan ng students']];
+  }
+  const s = DB.students[o.k] || { n: o.k, g: '', c: '', s: '' }, need = needScan(o.k);
+  if (need && !(G.wait[o.k] > Date.now())) submitScan(o.k, o.sim, s, f, src);
+  const d = DB.done[o.k];
+  return [need ? '#c4f04d' : '#6cb6ff', [s.n, 'LRN ' + o.k + ' · ' + Math.round(o.sim * 100) + '%', [s.g, s.t, s.c, s.s].filter(Boolean).join(' / '),
+    need || !d ? '' : d[1] ? '✓ Naka-time out na ' + t12(d[1]) : '✓ Naka-time in na ' + t12(d[0])]];
 }
 
-/** Records a face that is not enrolled (visitor, student not yet enrolled, or a photo/screen). */
-async function submitUnknown(f, m, note) {
-  G.hist.__unk = []; G.hist.__spoof = [];
-  if (G.unkBusy) return;
+/** Records a person who is not enrolled (visitor, student not yet enrolled, or a photo/screen). Returns false to try again later. */
+function submitUnknown(f, src, o, note) {
+  if (G.unkBusy) return false;
   const now = Date.now(), cd = Math.max(1, DB.cfg.unknownCooldownMinutes || 10) * 60000;
-  G.unkSeen = (G.unkSeen || []).filter(x => now - x.t < cd);
-  // the same unrecognized person standing in front of the camera is recorded only once per cooldown
-  if (f.embedding && f.embedding.length && G.unkSeen.some(x => x.e && human.match.similarity(f.embedding, x.e) >= DB.cfg.matchThreshold - 0.05)) return;
-  if (!f.embedding && G.unkSeen.some(x => !x.e && now - x.t < 60000)) return;
+  // the same person standing at the gate is recorded only once per cooldown
+  if (o && o.person && now - (G.seenP[o.person.id || o.person.tmp] || 0) < cd) return true;
+  if (!o && now - (G.spoofAt || 0) < 60000) return true;
   G.unkBusy = true;
-  G.unkSeen.push({ t: now, e: f.embedding && f.embedding.length ? Array.from(f.embedding) : null });
-  const photo = thumb($('#gVideo'), f.box, 220, G.mirror);
+  if (!o) G.spoofAt = now;
+  const p = o && o.person, known = !!(p && p.n && (p.st === 'Visitor' || p.st === 'Staff'));
+  const photo = thumb(src, f.box, 220, G.mirror);
   const clock = new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
-  beep('err');
-  showResult({ cls: 'unk', meta: note || 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recording…' }, 'Unknown person', photo);
-  sendDisplay({ type: 'unknown', photo, time: clock, note });
-  const rec = { photo, best: m ? Math.round(m.sim * 1000) / 1000 : '', lrn: m ? m.lrn : '', device: (CAM.active && CAM.active.label || 'Gate').slice(0, 40), note: note || '' };
-  try {
-    const r = await api('logUnknown', rec.photo, rec.best, rec.lrn, rec.device, rec.note);
-    showResult({ cls: 'unk', meta: note || 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Recorded ' + t12(r.time) + ' · see “Unrecognized”' }, 'Unknown person', photo);
-    S.unkToday = (S.unkToday || 0) + 1; renderSide();
-  } catch (e) {
-    queueUnknown(rec);
-    showResult({ cls: 'unk', meta: note || 'This face is not enrolled in the system.', st: 'UNRECOGNIZED', tm: 'Saved on this computer; will upload when online.' }, 'Unknown person', photo);
-  } finally {
-    G.unkBusy = false;
-    G.recent.unshift({ name: 'Unrecognized person', sec: note ? 'Photo/screen suspected' : '', time: clock, action: 'LOG', status: 'Unrecognized' });
-    G.recent = G.recent.slice(0, 12); renderRecent();
-  }
+  const name = p && p.n ? p.n : 'Unknown person', enc = o ? encEmb(o.emb) : null;
+  const show = tm => showResult({ cls: known ? 'out' : 'unk', meta: esc(note || (known ? 'Kilalang bisita / staff. Hindi student.' : 'Wala pa sa listahan ng students.')), st: known ? p.st.toUpperCase() : note ? 'NOT A LIVE FACE' : 'NOT REGISTERED YET', tm }, name, photo);
+  if (!known) beep('err');
+  show('Recording…');
+  sendDisplay({ type: 'unknown', photo, time: clock, note, person: known ? { n: p.n, st: p.st } : null });
+  const m = o && o.m, rec = { photo, best: m ? Math.round(m.sim * 1000) / 1000 : '', lrn: m ? m.lrn : '', device: (CAM.active && CAM.active.label || 'Gate').slice(0, 40), note: note || '', face: enc, pid: p ? p.id || '' : '' };
+  if (o && !p) { o.person = { id: '', tmp: 't' + now, n: '', st: 'Pending', v: 1, e: o.emb }; DB.people.push(o.person); }
+  if (o) G.seenP[o.person.id || o.person.tmp] = now;
+  (async () => {
+    try {
+      const r = await api('logUnknown', rec.photo, rec.best, rec.lrn, rec.device, rec.note, rec.face, rec.pid);
+      if (o && r.person) { Object.assign(o.person, r.person); G.seenP[r.person.id] = now; }
+      show('Recorded ' + t12(r.time) + (r.person ? ' · ' + r.person.id + (r.person.v > 1 ? ' · ika-' + r.person.v + ' beses' : '') : ''));
+      if (!known) { S.unkToday = (S.unkToday || 0) + 1; renderSide(); }
+    } catch (e) {
+      queueUnknown(rec);
+      show('Saved on this computer; will upload when online.');
+    } finally {
+      G.unkBusy = false;
+      G.recent.unshift({ name: known ? p.n : 'Not registered yet', sec: note ? 'Photo/screen suspected' : o && o.person.id || '', time: clock, action: 'LOG', status: known ? p.st : 'Unrecognized' });
+      G.recent = G.recent.slice(0, 12); renderRecent();
+    }
+  })();
+  return true;
 }
 /* Offline safety: unrecognized records that failed to upload are kept and retried. */
 function queueUnknown(rec) { const q = store.get('sg_unk_q', []); q.push(Object.assign({ at: Date.now() }, rec)); store.set('sg_unk_q', q.slice(-50)); }
 async function flushUnknown() {
-  const q = store.get('sg_unk_q', []); if (!q.length || !S.sess) return;
-  const left = [];
-  for (const r of q) { try { await api('logUnknown', r.photo, r.best, r.lrn, r.device, (r.note ? r.note + ' · ' : '') + 'uploaded late, seen ' + new Date(r.at).toLocaleString('en-PH')); } catch (e) { left.push(r); } }
-  store.set('sg_unk_q', left);
+  const q = store.get('sg_unk_q', []); if (!q.length || !S.sess || G.flushing) return;
+  G.flushing = true;
+  try {
+    for (const r of q) {
+      const x = await api('logUnknown', r.photo, r.best, r.lrn, r.device, (r.note ? r.note + ' · ' : '') + 'uploaded late, seen ' + new Date(r.at).toLocaleString('en-PH'), r.face || null, r.pid || '');
+      if (r.face && x.person && DB) { const e = decEmb(r.face.e, r.face.s), p = DB.people.find(y => !y.id && FACE.sim(y.e, e) > .95); if (p) { G.seenP[x.person.id] = G.seenP[p.tmp]; Object.assign(p, x.person); } }
+      store.set('sg_unk_q', store.get('sg_unk_q', []).filter(y => y.at !== r.at));
+    }
+  } catch (e) { /* still offline: the rest stay in the queue */ } finally { G.flushing = false; }
 }
 setInterval(flushUnknown, 30000);
 
-async function submitScan(lrn, sim, s, f) {
-  G.sent[lrn] = Date.now(); G.hist[lrn] = [];
-  const live = f ? thumb($('#gVideo'), f.box, 240, G.mirror) : '';
-  const cls4 = [s.g, s.t, s.c, s.s];
+async function submitScan(lrn, sim, s, f, src) {
+  G.wait[lrn] = Date.now() + 60000; // one request at a time for each student
+  const live = f ? thumb(src, f.box, 240, G.mirror) : '';  const cls4 = [s.g, s.t, s.c, s.s];
   const id = 'scan' + Date.now();
   // show the student right away; the server result (time in/late) follows a moment later
   const pre = { lrn, name: s.n, displayName: s.n, grade: s.g, track: s.t, cluster: s.c, section: s.s };
@@ -640,8 +732,9 @@ async function submitScan(lrn, sim, s, f) {
   showResult({ cls: 'ok', meta: 'LRN ' + esc(lrn) + '<br>' + esc(cls4.filter(Boolean).join(' / ')), st: 'Recording…', tm: '' }, s.n, live);
   try {
     const r = await api('recordScan', lrn, G.mode, Math.round(sim * 1000) / 1000, (CAM.active && CAM.active.label || 'Gate').slice(0, 40));
+    if (DB) DB.done[lrn] = r.done;
     const cls = r.action === 'DUP' ? 'dup' : r.action === 'OUT' ? 'out' : r.status === 'Late' ? 'late' : 'ok';
-    beep(r.action === 'DUP' ? 'dup' : r.status === 'Late' ? 'late' : 'ok');
+    if (r.action !== 'DUP') beep(r.status === 'Late' ? 'late' : 'ok');
     sendDisplay({ type: 'scan', id, cls, action: r.action, status: r.status, message: r.message, time: t12(r.time), student: r.student, photo: r.photo, live });
     showResult({ cls, meta: 'LRN ' + esc(r.student.lrn) + '<br>' + esc([r.student.grade, r.student.track, r.student.cluster, r.student.section].filter(Boolean).join(' / ')),
       st: (r.action === 'OUT' ? 'TIME OUT · ' : r.action === 'IN' ? 'TIME IN · ' : '') + r.message, tm: t12(r.time) }, r.student.name, live || r.photo);
@@ -651,7 +744,7 @@ async function submitScan(lrn, sim, s, f) {
       G.recent = G.recent.slice(0, 12); renderRecent();
     }
   } catch (e) {
-    delete G.sent[lrn]; beep('err');
+    G.wait[lrn] = Date.now() + 5000; beep('err');
     sendDisplay({ type: 'scan', id, action: 'DUP', status: '', message: 'Not saved — please scan again', time: '', student: pre, live });
     showResult({ cls: 'dup', meta: 'LRN ' + esc(lrn), st: 'NOT SAVED', tm: e.message }, s.n, live);
   }
@@ -722,7 +815,7 @@ function renderStudents() {
     $('#stBody').innerHTML = rows.slice(0, 800).map((s, i) => `<tr>
       <td>${i + 1}</td><td class="mono">${esc(s.LRN)}</td><td><b>${esc(s.LastName)}</b>, ${esc(s.FirstName)} ${esc(s.MiddleName)}</td><td>${esc(s.Sex)}</td>
       <td class="cls">${esc(s.GradeLevel)}<br>${esc(s.Track === 'Technical-Professional' ? 'TechPro' : s.Track)}${s.Cluster ? ' · ' + esc(s.Cluster) : ''}</td>${S.stSec === '' ? `<td>${esc(s.Section)}</td>` : ''}
-      <td class="nowrap">${s.Faces ? '<span class="badge b-ok">Enrolled</span>' : '<span class="badge b-late">None</span>'}</td>
+      <td class="nowrap">${s.Faces ? '<span class="badge b-ok">Enrolled</span>' : s.OldFace ? '<span class="badge b-late">Re-enroll</span>' : '<span class="badge b-late">None</span>'}</td>
       <td style="white-space:nowrap"><button class="btn sm" data-ed="${esc(s.LRN)}">Edit</button> <button class="btn sm p" data-en="${esc(s.LRN)}">${s.Faces ? 'Re-enroll' : 'Enroll face'}</button></td></tr>`).join('') ||
       '<tr><td colspan="8" class="loading">No students in this section.</td></tr>';
   };
@@ -816,7 +909,7 @@ async function enrollFace(s) {
   const v = $('#eVideo'), c = $('#eCanvas');
   const msg = t => { const m = $('#eMsg'); if (m) m.textContent = t; };
   const say = t => { const m = $('#eSay'); if (m) m.textContent = t; };
-  const thr = () => (DB && DB.cfg ? DB.cfg.matchThreshold : 0.7);
+  const thr = () => (DB && DB.cfg ? DB.cfg.matchThreshold : 0.5);
   const paint = () => {
     $$('#ePoses .pose').forEach((el, i) => { el.classList.toggle('on', i === st.step); el.classList.toggle('done', st.got[i].length >= PER_POSE); el.querySelector('span').textContent = st.got[i].length + '/' + PER_POSE; });
     const n = st.got.reduce((a, g) => a + g.length, 0);
@@ -840,7 +933,7 @@ async function enrollFace(s) {
     // uniqueness: this face must not already belong to another student
     if (DB && DB.lrns && DB.lrns.length) {
       let worst = null;
-      poses.forEach(e => { const m = identify(e, s.LRN); if (m && (!worst || m.sim > worst.sim)) worst = m; });
+      poses.forEach(e => { const m = identify(FACE.norm(e), s.LRN); if (m && (!worst || m.sim > worst.sim)) worst = m; });
       if (worst && worst.sim >= thr()) {
         const o = DB.students[worst.lrn];
         const who = o ? o.n + ' (' + [o.g, o.s].filter(Boolean).join(' ') + ')' : worst.lrn;
@@ -850,17 +943,18 @@ async function enrollFace(s) {
     }
     $('#eSave').disabled = true; msg('Saving…');
     try {
-      await api('saveFaces', s.LRN, poses.map(e => encEmb(e)), photo);
+      await api('saveFaces', s.LRN, poses.map(e => encEmb(e)), photo, FACE.MODEL);
       end(); closeModal(); toast('Face enrolled: ' + name); DB = null; viewStudents();
     } catch (e) { fail(e); $('#eSave').disabled = false; msg('Save failed. Try again.'); }
   };
   paint();
-  try { await getHuman(); if (!DB) await loadDB().catch(() => null); await start(); }
+  try { await Promise.all([getHuman(), FACE.load(modelProgress)]); if (!DB) await loadDB().catch(() => null); await start(); }
   catch (e) { msg('Error: ' + e.message); }
 
   async function loop() {
+    const frame = document.createElement('canvas');
     while (running && document.body.contains(v)) {
-      let res; try { res = await human.detect(v); } catch (e) { await sleep(200); continue; }
+      let res; try { res = await human.detect(grab(v, frame)); } catch (e) { await sleep(200); continue; }
       const W = v.videoWidth, H = v.videoHeight; if (c.width !== W) { c.width = W; c.height = H; }
       const ctx = c.getContext('2d'); ctx.clearRect(0, 0, W, H);
       const P = POSES[st.step];
@@ -874,7 +968,7 @@ async function enrollFace(s) {
       const okSize = f.box[2] >= W * 0.2, okScore = (f.faceScore || f.score) >= 0.75;
       const okLive = !(DB && DB.cfg && DB.cfg.antispoof) || typeof f.real !== 'number' || f.real >= DB.cfg.antispoofMin;
       const okPose = st.noRot || P.ok(yaw, pitch, st);
-      const good = okSize && okScore && okLive && okPose && f.embedding && f.embedding.length;
+      const good = okSize && okScore && okLive && okPose;
       drawFace(ctx, W, f.box, good ? '#c4f04d' : '#ffb547', null, true);
       if (!okSize) msg('Lumapit pa sa camera.');
       else if (!okLive) msg('Live face not detected. Alisin ang phone/photo at humarap sa camera.');
@@ -882,18 +976,20 @@ async function enrollFace(s) {
       else if (!okPose) msg(P.say);
       else if (performance.now() - lastT > 350) {
         lastT = performance.now();
-        const emb = Array.from(f.embedding);
+        const emb = await FACE.embed(frame, f);
+        if (!running) break;
+        if (!emb) { await sleep(0); continue; }
         // consistency: every sample must look like the same person as the front samples
         const front = st.got[0];
         if (front.length) {
-          const sim = human.match.similarity(emb, avgEmb(front));
+          const sim = FACE.sim(emb, FACE.norm(avgEmb(front)));
           const need = st.step === 0 ? thr() : thr() - 0.15;
           if (sim < need) { msg('Hindi malinaw ang sample — dahan-dahan lang at huwag gumalaw nang mabilis.'); await sleep(0); continue; }
         }
         st.got[st.step].push(emb);
         if (st.step === 1 && !st.ySign) st.ySign = Math.sign(yaw) || 1;
         if (st.step === 3 && !st.pSign) st.pSign = Math.sign(pitch) || 1;
-        if (st.step === 0 && (f.faceScore || f.score) >= photoScore) { photoScore = f.faceScore || f.score; photo = thumb(v, f.box, 240, true); }
+        if (st.step === 0 && (f.faceScore || f.score) >= photoScore) { photoScore = f.faceScore || f.score; photo = thumb(frame, f.box, 240, true); }
         if (st.got[st.step].length >= PER_POSE) st.step++;
         paint();
         msg(st.step < POSES.length ? 'Good! ' + POSES[st.step].say : 'Kumpleto na! Press “Save face”.');
@@ -910,7 +1006,10 @@ function thumb(video, box, sz, mirror) {
   const c = document.createElement('canvas'); c.width = c.height = sz;
   const ctx = c.getContext('2d');
   if (mirror) { ctx.translate(sz, 0); ctx.scale(-1, 1); }
-  ctx.drawImage(video, Math.max(0, x - pad), Math.max(0, y - pad), w + pad * 2, h + pad * 2, 0, 0, sz, sz);
+  // a square around the face that never goes outside the picture
+  const vw = video.videoWidth || video.width, vh = video.videoHeight || video.height, side = Math.min(Math.max(w, h) + pad * 2, vw, vh);
+  const sx = Math.min(Math.max(0, x + w / 2 - side / 2), vw - side), sy = Math.min(Math.max(0, y + h / 2 - side / 2), vh - side);
+  ctx.drawImage(video, sx, sy, side, side, 0, 0, sz, sz);
   return c.toDataURL('image/jpeg', 0.8);
 }
 
@@ -932,7 +1031,17 @@ async function viewReports() {
       <button class="btn p" id="rGo">Generate</button>
     </div>
   </div>
+  <div class="card glass" id="rSf2" style="margin-bottom:14px">
+    <div class="row" style="align-items:center">
+      <div class="grow" style="min-width:220px"><b style="font-size:15px">School Form 2 (SF2)</b><div class="help">Pumili ng section at petsa sa itaas. Buong buwan ang laman ng Excel at PDF.</div></div>
+      <button class="btn p" data-k="xlsx">Save (Excel)</button>
+      <button class="btn p" data-k="pdf">Save (PDF)</button>
+      ${S.me.role === 'Viewer' ? '' : '<button class="btn p" data-k="send">Send to Adviser (SF2)</button>'}
+    </div>
+    <div class="help" id="sf2Msg"></div>
+  </div>
   <div id="rOut"></div>`;
+  $('#rSf2').onclick = e => { const b = e.target.closest('button[data-k]'); if (b) sf2Do(b.dataset.k); };
   const syncP = () => {
     const c = $('#rP').value === 'custom';
     $('#rDateF').classList.toggle('hidden', c); $('#rFromF').classList.toggle('hidden', !c); $('#rToF').classList.toggle('hidden', !c);
@@ -949,14 +1058,79 @@ async function viewReports() {
       $('#rS').innerHTML = '<option value="">All sections</option>' + S.opts.sections.filter(s => (!g || s.grade === g) && (!c || s.cluster === c)).map(s => `<option>${esc(s.name)}</option>`).join('');
     };
     $('#rG').onchange = fillSec; $('#rC').onchange = fillSec; fillSec();
+    if (S.opts.sections.length === 1) $('#rS').value = S.opts.sections[0].name;
   } catch (e) { fail(e); }
   runReport();
 }
+const formParams = () => ({ period: $('#rP').value, date: $('#rD').value, from: $('#rFrom').value, to: $('#rTo').value, grade: $('#rG').value, cluster: $('#rC').value, section: $('#rS').value });
 async function runReport() {
-  const p = { period: $('#rP').value, date: $('#rD').value, from: $('#rFrom').value, to: $('#rTo').value, grade: $('#rG').value, cluster: $('#rC').value, section: $('#rS').value };
+  const p = formParams();
   S.reportParams = p;
   $('#rOut').innerHTML = '<div class="loading">Generating report…</div>';
-  try { S.report = await api('getReport', p); renderReport(); } catch (e) { $('#rOut').innerHTML = ''; fail(e); }
+  try { S.report = await api('getReport', p); renderReport(); } catch (e) { S.report = null; $('#rOut').innerHTML = ''; fail(e); }
+}
+/* ============================ SF2: Save (Excel) / Save (PDF) / Send to Adviser ============================ */
+function monthsOf(a, b) {
+  const out = []; let [y, m] = a.split('-').map(Number); const end = b.slice(0, 7);
+  for (let i = 0; i < 24; i++) { const k = y + '-' + String(m).padStart(2, '0'); if (k > end) break; out.push(k); if (++m > 12) { m = 1; y++; } }
+  return out;
+}
+const dayList = a => a.map(x => new Date(x + 'T12:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })).join(', ');
+const nameList = (t, a) => a.length ? `<details class="sf2-d"><summary>${t} (${a.length})</summary><div>${a.map(esc).join('<br>')}</div></details>` : '';
+function skipList(a) { const by = {}; a.forEach(x => (by[x.why] = by[x.why] || []).push(x.ymd)); return Object.keys(by).map(w => `<li>${esc(dayList(by[w]))}: ${esc(w)}</li>`).join(''); }
+/** The section and dates on the screen. Uses the current filters even if Generate was not pressed again. */
+async function sf2Params() {
+  if (!$('#rS').value) { $('#rS').focus(); throw new Error('Pumili muna ng Section. Ang SF2 ay bawat section.'); }
+  const now = formParams();
+  if (JSON.stringify(now) !== JSON.stringify(S.reportParams) || !S.report) { await runReport(); if (!S.report) throw new Error('Hindi na-generate ang report.'); }
+  return { section: now.section, grade: now.grade, from: S.report.from, to: S.report.to };
+}
+async function sf2Do(kind) {
+  if (S.sf2Busy) return;
+  S.sf2Busy = true;
+  const lock = on => $$('#rSf2 button').forEach(b => b.disabled = on);
+  try {
+    const p = await sf2Params(); lock(true);
+    toast(kind === 'send' ? 'Tinitingnan ang SF2 ng adviser…' : 'Ginagawa ang SF2…');
+    const months = monthsOf(p.from, p.to), list = [];
+    for (const month of months) list.push(await api('getSf2', Object.assign({ month }, kind === 'send' ? p : { section: p.section, grade: p.grade })));
+    if (kind === 'send') return sendModal(p, months, list);
+    for (const d of list) SF2.download(await (kind === 'xlsx' ? SF2.excelBlob(d) : SF2.pdfBlob(d)), SF2.fileName(d) + '.' + kind);
+    const L = list[list.length - 1], miss = [...new Set(list.flatMap(d => d.missing))];
+    $('#sf2Msg').innerHTML = `<b>Na-save: ${esc(list.map(d => 'SF2 ' + d.key).join(', '))}</b>${L.linked ? '' : `<div>${esc(L.why)} Kaya listahan ng students sa SAFE ang ginamit.</div>`}` + nameList('Walang marka dahil wala pang enrolled na mukha', miss);
+    toast('Na-save ang SF2');
+  } catch (e) { fail(e); } finally { S.sf2Busy = false; lock(false); }
+}
+function dayCounts(d) {
+  const M = d.sf2.months[d.key], n = (o, x) => d.students.filter(s => ((o || {})[s.sid] || []).includes(x)).length;
+  return d.days.map(y => { const x = Number(y.slice(8)), a = n(M.abs, x), l = n(M.lt, x); return `<tr><td>${dayList([y])}</td><td>${d.students.length - a}</td><td>${l}</td><td>${a}</td></tr>`; });
+}
+function sendModal(p, months, list) {
+  const bad = list.find(d => !d.linked);
+  if (bad) {
+    modal(`<h2>Hindi pa maipapadala</h2><p>${esc(bad.why)}</p><div class="row" style="justify-content:flex-end"><button class="btn p" id="snX">OK</button></div>`);
+    $('#snX').onclick = closeModal; return;
+  }
+  const days = list.flatMap(d => d.days), sk = list.flatMap(d => d.skipped), uniq = k => [...new Set(list.flatMap(d => d[k]))].sort();
+  const box = modal(`<h2>Send to Adviser (SF2)</h2>
+    <div class="grid2" style="margin-bottom:10px"><div><span class="help">Adviser</span><br><b>${esc(list[0].school.adviser)}</b></div><div><span class="help">Section</span><br><b>Grade ${esc(list[0].school.grade)} – ${esc(list[0].school.section)}</b></div></div>
+    <p><b>${days.length} araw ang ilalagay sa SF2 sa DJC One Click</b>${days.length ? '' : '.'}</p>
+    ${days.length ? `<div class="tablewrap" style="max-height:210px;margin-bottom:10px"><table class="t"><thead><tr><th>Araw</th><th>Present / walang marka</th><th>Late (L)</th><th>Absent (X)</th></tr></thead><tbody>${list.flatMap(dayCounts).join('')}</tbody></table></div>` : ''}
+    ${sk.length ? `<div class="help">Hindi isasama:</div><ul class="help sf2-ul">${skipList(sk)}</ul>` : ''}
+    ${days.length ? '<p class="help">X = walang scan sa gate (absent). L = late. Blangko = present. Hindi papalitan ang mga araw na may record na ang adviser.</p>' : ''}
+    ${list.some(d => d.includesToday) ? '<p class="help">Kasama ang araw na ito. Kung may darating pa, pindutin ulit ang Send mamaya para ma-update.</p>' : ''}
+    ${nameList('Walang marka, i-check ng adviser: wala pang enrolled na mukha', uniq('missing'))}${nameList('Nasa SAFE pero wala sa class list ng adviser', uniq('notInOneClick'))}
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" id="snX">${days.length ? 'Cancel' : 'Close'}</button>${days.length ? '<button class="btn p" id="snGo">Send to Adviser</button>' : ''}</div>`);
+  $('#snX').onclick = closeModal;
+  if ($('#snGo')) $('#snGo').onclick = async () => {
+    $('#snGo').disabled = $('#snX').disabled = true; $('#snGo').textContent = 'Ipinapadala…';
+    const sent = [];
+    try {
+      for (let i = 0; i < months.length; i++) if (list[i].days.length) sent.push(...(await api('sendSf2', Object.assign({ month: months[i] }, p))).sent);
+      closeModal(); toast('Naipadala sa SF2 ni ' + list[0].school.adviser);
+      if ($('#sf2Msg')) $('#sf2Msg').innerHTML = `<b>Naipadala na kay ${esc(list[0].school.adviser)}: ${esc(dayList(sent))}</b><div>Lalabas ito sa SF2 niya sa DJC One Click sa loob ng 30 segundo.</div>`;
+    } catch (e) { fail(e); if (document.body.contains(box)) { $('#snX').disabled = $('#snGo').disabled = false; $('#snGo').textContent = 'Send to Adviser'; } }
+  };
 }
 function reportTitle(r) { const k = { day: 'DAILY', week: 'WEEKLY', month: 'MONTHLY', custom: '' }[r.period] || ''; return (k ? k + ' ' : '') + 'ATTENDANCE REPORT'; }
 function reportRange(r) { return r.single ? longDate(r.from) : longDate(r.from) + ' – ' + longDate(r.to); }
@@ -1110,7 +1284,7 @@ function renderSettings(d) {
   $('#main').innerHTML = pageHead('Settings', 'Official time, recognition and notifications.') + `
   <div class="set-grid">
     <div class="card glass"><h3>Official time in / time out per day</h3>
-      <div class="help" style="margin-bottom:10px">Only the Owner can change this. Students scanned after <b>Time in + grace period</b> are LATE; scans before Time out are EARLY OUT.</div>
+      <div class="help" style="margin-bottom:10px">Only the Owner can change this. Students scanned after <b>Time in + grace period</b> are LATE. Each student has one time in and one time out per day. In Auto mode, time out is accepted from the official <b>Time out</b>; for early dismissal or half day, use <b>Time OUT</b> in the Gate Scanner.</div>
       <div class="tablewrap" style="max-height:none"><table class="t"><thead><tr><th>Day</th><th>Class</th><th>Time in</th><th>Time out</th><th>Note</th><th></th></tr></thead>
       <tbody id="schBody">${wkRows.map(r => schRow(r, false)).join('')}</tbody></table></div>
       <h3 style="margin-top:18px">Special dates</h3>
@@ -1125,12 +1299,17 @@ function renderSettings(d) {
         ${inp('schoolName', 'School name')}${inp('appName', 'App name')}
         <div class="grid2">${inp('principalName', 'Principal (for “Noted by”)')}${inp('principalPosition', 'Position')}</div>
       </div>
+      <div class="card glass" style="margin-bottom:14px"><h3>DJC One Click (SF2)</h3>
+        ${inp('oneClickDb', 'Link ng Google Sheet na “DJC One Click Database”', 'text', 'Buksan ang Sheet sa Google Drive, kopyahin ang link, i-paste dito.')}
+        <div class="row" style="justify-content:flex-end"><button class="btn p" id="ocTest">Save and test connection</button></div>
+        <div class="help" id="ocOut"></div>
+      </div>
       <div class="card glass" style="margin-bottom:14px"><h3>Face recognition</h3>
         <div class="grid2">
-          ${inp('matchThreshold', 'Match threshold (0.60–0.85)', 'number', 'Higher = stricter. Default 0.70. Raise it if a wrong name appears.')}
-          ${inp('matchMargin', 'Margin vs next student', 'number', 'Best match must beat the 2nd best by this much (0.06).')}
-          ${inp('confirmFrames', 'Confirm frames', 'number', 'Same face must match 2–3 frames in a row.')}
-          ${inp('cooldownMinutes', 'Re-scan cooldown (minutes)', 'number', 'Ignore repeat scans within this time.')}
+          ${inp('faceThreshold', 'Match threshold (0.40–0.70)', 'number', 'Mas mataas = mas mahigpit. Default 0.50. Itaas kung may maling pangalan.')}
+          ${inp('faceMargin', 'Margin vs next student', 'number', 'Best match must beat the 2nd best by this much (0.05).')}
+          ${inp('confirmFrames', 'Confirm frames', 'number', 'Ilang frames ang dapat magtugma bago lumabas ang pangalan (3 pataas).')}
+          ${inp('cooldownMinutes', 'Minutes from time in to time out', 'number', 'Isang time in at isang time out lang bawat araw.')}
           ${inp('antispoofMin', 'Anti-spoof minimum (0–1)', 'number', 'Lower it if real students are rejected.')}
         </div>
         ${chk('antispoof', 'Block photos / phone screens (anti-spoof)')}
@@ -1153,9 +1332,17 @@ function renderSettings(d) {
     try { await api('saveSettings', { graceMinutes: $('#set_graceMinutes').value }); renderSettings(await api('saveSchedule', rows)); DB = null; toast('Schedule saved'); }
     catch (e) { fail(e); }
   };
+  $('#ocTest').onclick = async () => {
+    const b = $('#ocTest'); b.disabled = true; $('#ocOut').textContent = 'Kumokonekta…';
+    try {
+      await api('saveSettings', { oneClickDb: $('#set_oneClickDb').value.trim() });
+      const r = await api('testOneClick');
+      $('#ocOut').innerHTML = '<b style="color:var(--ok)">Connected: ' + esc(r.name) + '</b><br>' + (r.classes.map(c => 'Grade ' + esc(c.grade) + ' ' + esc(c.section) + ' · ' + esc(c.adviser) + ' · ' + c.learners + ' learners' + (c.inSafe ? '' : ' <span style="color:var(--late)">(wala pang ganitong section sa SAFE)</span>')).join('<br>') || 'Wala pang class na may section at learners.');
+    } catch (e) { $('#ocOut').innerHTML = '<b style="color:var(--bad)">' + esc(e.message) + '</b>'; } finally { b.disabled = false; }
+  };
   $('#setSave').onclick = async () => {
     const o = {};
-    ['schoolName', 'appName', 'principalName', 'principalPosition', 'matchThreshold', 'matchMargin', 'unknownCooldownMinutes', 'confirmFrames', 'cooldownMinutes', 'antispoofMin', 'smsApiKey', 'smsSender', 'graceMinutes'].forEach(k => o[k] = $('#set_' + k).value);
+    ['schoolName', 'appName', 'principalName', 'principalPosition', 'faceThreshold', 'faceMargin', 'oneClickDb', 'unknownCooldownMinutes', 'confirmFrames', 'cooldownMinutes', 'antispoofMin', 'smsApiKey', 'smsSender', 'graceMinutes'].forEach(k => o[k] = $('#set_' + k).value);
     ['antispoof', 'recordUnknown', 'notifyEmail', 'notifyOnIn', 'notifyOnOut', 'notifySms'].forEach(k => o[k] = $('#set_' + k).checked ? 'true' : 'false');
     try {
       renderSettings(await api('saveSettings', o)); DB = null;
@@ -1263,19 +1450,69 @@ function renderOfficers(d) {
   };
 }
 
-/* ============================ UNRECOGNIZED FACES (Owner/Admin) ============================ */
+/* ============================ FACE DATABASE: people who are not enrolled (Owner/Admin) ============================ */
 const UNK_STATUS = ['Pending', 'Visitor', 'Student – not enrolled', 'Staff', 'Resolved'];
+const unkOpts = cur => UNK_STATUS.map(x => `<option ${x === cur ? 'selected' : ''}>${x}</option>`).join('');
+function unkHead(right) {
+  return pageHead('Face Database', 'Mga pumasok sa gate na hindi pa registered na student: guests, bisita, at students na wala pang enrolled na mukha.', right || '') +
+    `<div class="seg" id="ukTabs" style="margin-bottom:14px"><button data-t="people" class="${S.unkTab !== 'log' ? 'on' : ''}">Mga mukha</button><button data-t="log" class="${S.unkTab === 'log' ? 'on' : ''}">Entry log</button></div>`;
+}
+function bindTabs() { $('#ukTabs').onclick = e => { const t = e.target.dataset.t; if (!t) return; S.unkTab = t; viewUnknown(); }; }
 async function viewUnknown() {
-  const t = S.boot.today;
-  S.unkView = S.unkView || { from: t, to: t };
-  $('#main').innerHTML = pageHead('Unrecognized Faces', 'Faces at the gate that did not match any enrolled student.') + '<div class="loading">Loading…</div>';
-  try { renderUnknown(await api('getUnknown', S.unkView.from, S.unkView.to)); } catch (e) { fail(e); }
+  $('#main').onclick = null;
+  $('#main').innerHTML = unkHead() + '<div class="loading">Loading…</div>'; bindTabs();
+  const tab = S.unkTab;
+  try {
+    if (tab === 'log') { S.unkView = S.unkView || { from: S.boot.today, to: S.boot.today }; const d = await api('getUnknown', S.unkView.from, S.unkView.to); if (S.view === 'unknown' && S.unkTab === tab) renderUnknown(d); }
+    else { S.ppl = S.ppl || { q: '', status: '', offset: 0 }; const d = await api('getPeople', S.ppl); if (S.view === 'unknown' && S.unkTab === tab) renderPeople(d); }
+  } catch (e) { fail(e); }
+}
+function renderPeople(d) {
+  const Q = S.ppl, end = d.offset + d.rows.length, n = k => d.counts[k] || 0;
+  $('#main').innerHTML = unkHead() + `
+  <div class="tiles">
+    <div class="tile glass"><div class="k">Mga taong nakita</div><div class="v">${d.all}</div></div>
+    <div class="tile glass"><div class="k">Hindi pa kilala</div><div class="v" style="color:var(--late)">${n('Pending')}</div></div>
+    <div class="tile glass"><div class="k">Visitors</div><div class="v" style="color:var(--info)">${n('Visitor')}</div></div>
+    <div class="tile glass"><div class="k">Students not enrolled</div><div class="v" style="color:var(--bad)">${n('Student – not enrolled')}</div></div>
+  </div>
+  <div class="card glass" style="margin-bottom:14px"><div class="row">
+    <div class="field grow" style="margin:0;min-width:180px"><label>Search</label><input id="ppQ" value="${esc(Q.q)}" placeholder="Name, note or ID (P-0001)"></div>
+    <div class="field" style="margin:0"><label>Status</label><select id="ppS"><option value="">All</option>${unkOpts(Q.status)}</select></div>
+    <button class="btn p" id="ppGo">Search</button></div></div>
+  <div class="unk-grid">
+    ${d.rows.map(r => `<div class="card glass unk-card" data-id="${esc(r.ID)}">
+      <div class="unk-ph">${r.Photo ? `<img src="${esc(r.Photo)}" alt="">` : ic('alert')}</div>
+      <div class="unk-b">
+        <div class="unk-top"><b>${esc(r.Name || 'Not registered yet')}</b>${badge(r.Status)}</div>
+        <div class="help">${esc(r.ID)} · ${r.Visits} beses nakita<br>Una: ${esc(longDate(r.FirstSeen.slice(0, 10)))}, ${t12(r.FirstSeen.slice(11))}<br>Huli: ${esc(longDate(r.LastSeen.slice(0, 10)))}, ${t12(r.LastSeen.slice(11))}</div>
+        <div class="field" style="margin:8px 0 6px"><label>Pangalan</label><input data-f="name" value="${esc(r.Name)}" placeholder="Full name"></div>
+        <div class="field" style="margin:0 0 6px"><label>Sino ito?</label><select data-f="status">${unkOpts(r.Status)}</select></div>
+        <div class="field" style="margin:0 0 8px"><label>Note</label><input data-f="note" value="${esc(r.Note)}" placeholder="Sadya, kasama ni…"></div>
+        <div class="row"><button class="btn sm p" data-a="save">Save</button><button class="btn sm r" data-a="del">Delete</button></div>
+      </div></div>`).join('') || '<div class="card glass"><div class="help">Walang nakitang record.</div></div>'}
+  </div>
+  <div class="row" style="margin-top:14px;align-items:center;justify-content:center"><button class="btn sm" id="ppPrev" ${d.offset ? '' : 'disabled'}>Previous</button><span class="help">${d.total ? d.offset + 1 : 0}–${end} of ${d.total}</span><button class="btn sm" id="ppNext" ${end < d.total ? '' : 'disabled'}>Next</button></div>`;
+  bindTabs();
+  const go_ = off => { S.ppl = { q: $('#ppQ').value.trim(), status: $('#ppS').value, offset: off }; viewUnknown(); };
+  $('#ppGo').onclick = () => go_(0); $('#ppS').onchange = () => go_(0); $('#ppQ').onkeydown = e => { if (e.key === 'Enter') go_(0); };
+  $('#ppPrev').onclick = () => go_(Math.max(0, d.offset - 48)); $('#ppNext').onclick = () => go_(end);
+  $('#main').onclick = async e => {
+    const b = e.target.closest('button[data-a]'); if (!b) return;
+    const card = b.closest('.unk-card'), id = card.dataset.id, val = k => $(`[data-f="${k}"]`, card).value.trim();
+    if (b.dataset.a === 'del' && !confirm('Burahin ang ' + id + '? Mabubura ang mukha, photo at entry log niya. Hindi na ito maibabalik.')) return;
+    b.disabled = true;
+    try {
+      if (b.dataset.a === 'del') await api('deletePerson', id); else await api('updatePerson', id, { name: val('name'), status: val('status'), note: val('note') });
+      DB = null; toast(b.dataset.a === 'del' ? id + ' deleted' : 'Saved'); viewUnknown();
+    } catch (err) { fail(err); b.disabled = false; }
+  };
 }
 function renderUnknown(list) {
   const V = S.unkView;
   if (V.from === S.boot.today && V.to === S.boot.today) { S.unkToday = list.filter(r => r.Status === 'Pending').length; renderSide(); }
   const cnt = st => list.filter(r => r.Status === st).length;
-  $('#main').innerHTML = pageHead('Unrecognized Faces', 'Faces at the gate that did not match any enrolled student.', `
+  $('#main').innerHTML = unkHead(`
     <div class="row" style="align-items:center"><input type="date" id="ukF" value="${V.from}"><span class="help">to</span><input type="date" id="ukT" value="${V.to}"><button class="btn" id="ukGo">Show</button></div>`) + `
   <div class="tiles">
     <div class="tile glass"><div class="k">Recorded</div><div class="v">${list.length}</div></div>
@@ -1284,22 +1521,24 @@ function renderUnknown(list) {
     <div class="tile glass"><div class="k">Students not enrolled</div><div class="v" style="color:var(--bad)">${cnt('Student – not enrolled')}</div></div>
   </div>
   <div class="unk-grid">
-    ${list.map(r => `<div class="card glass unk-card">
+    ${list.map(r => `<div class="card glass unk-card" data-id="${esc(r.ID)}">
       <div class="unk-ph">${r.Photo ? `<img src="${esc(r.Photo)}" alt="">` : ic('alert')}</div>
       <div class="unk-b">
-        <div class="unk-top"><b>${esc(longDate(r.Date))}</b>${badge(r.Status)}</div>
-        <div class="help">${t12(r.Time)} · ${esc(r.Device || 'Gate')}</div>
-        <div class="field" style="margin:8px 0 6px"><label>Who is this?</label><select data-st="${esc(r.ID)}">${UNK_STATUS.map(x => `<option ${x === r.Status ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-        <div class="field" style="margin:0 0 8px"><label>Note</label><input data-nt="${esc(r.ID)}" value="${esc(r.Note)}" placeholder="Name, purpose of visit…"></div>
-        <button class="btn sm p" data-sv="${esc(r.ID)}">Save</button>
-      </div></div>`).join('') || '<div class="card glass"><div class="help">No unrecognized faces in this date range.</div></div>'}
+        <div class="unk-top"><b>${esc(r.Name || (r.PersonID ? 'Not registered yet' : 'Unknown'))}</b>${badge(r.Status)}</div>
+        <div class="help">${esc(longDate(r.Date))} · ${t12(r.Time)} · ${esc(r.Device || 'Gate')}${r.PersonID ? '<br>' + esc(r.PersonID) + ' · ' + (r.Visits || 1) + ' beses nakita' : ''}${r.Note ? '<br>' + esc(r.Note) : ''}</div>
+        ${r.PersonID ? `<button class="btn sm" data-p="${esc(r.PersonID)}" style="margin-top:10px">Buksan sa Mga mukha</button>` : `
+        <div class="field" style="margin:8px 0 6px"><label>Who is this?</label><select data-f="status">${unkOpts(r.Status)}</select></div>
+        <div class="field" style="margin:0 0 8px"><label>Note</label><input data-f="note" value="${esc(r.Note)}" placeholder="Name, purpose of visit…"></div>
+        <button class="btn sm p" data-sv="1">Save</button>`}
+      </div></div>`).join('') || '<div class="card glass"><div class="help">Walang record sa mga petsang ito.</div></div>'}
   </div>`;
+  bindTabs();
   $('#ukGo').onclick = () => { S.unkView = { from: $('#ukF').value, to: $('#ukT').value || $('#ukF').value }; viewUnknown(); };
   $('#main').onclick = async e => {
+    const p = e.target.closest('button[data-p]');
+    if (p) { S.unkTab = 'people'; S.ppl = { q: p.dataset.p, status: '', offset: 0 }; return viewUnknown(); }
     const b = e.target.closest('button[data-sv]'); if (!b) return;
-    const id = b.dataset.sv;
-    const st = $$('select[data-st]').find(x => x.dataset.st === id).value, nt = $$('input[data-nt]').find(x => x.dataset.nt === id).value;
-    b.disabled = true;
-    try { await api('updateUnknown', id, st, nt); toast('Saved'); viewUnknown(); } catch (err) { fail(err); b.disabled = false; }
+    const card = b.closest('.unk-card'); b.disabled = true;
+    try { await api('updateUnknown', card.dataset.id, $('[data-f="status"]', card).value, $('[data-f="note"]', card).value); toast('Saved'); viewUnknown(); } catch (err) { fail(err); b.disabled = false; }
   };
 }
